@@ -1,0 +1,7 @@
+# Livres : ne jamais les committer (dépôt public)
+*.epub
+*.pdf
+livres-test/
+
+node_modules/
+.DS_Store

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pivot — tests</title>
+  <style>
+    body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: calc(env(safe-area-inset-top) + 12px) 14px 40px; background: #faf8f3; color: #1a1a1a; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    h2 { font-size: 15px; margin: 22px 0 6px; color: #555; }
+    #resume { font-weight: 700; padding: 10px 12px; border-radius: 10px; color: #fff; }
+    #resume.ok, .cas.ok .marque { background: #1f8a4c; }
+    #resume.ko, .cas.ko .marque { background: #c62828; }
+    .cas { display: grid; grid-template-columns: 26px 1fr; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid #e6e1d6; align-items: start; }
+    .cas .marque { color: #fff; border-radius: 50%; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; font-size: 13px; }
+    .cas.ko .nom { color: #c62828; font-weight: 600; }
+    .cas code, .cas pre { grid-column: 2; font-size: 12px; color: #666; white-space: pre-wrap; word-break: break-word; margin: 0; }
+    .cas.ko pre { color: #c62828; }
+    a { color: #9c3b22; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #121212; color: #eee; }
+      h2 { color: #aaa; }
+      .cas { border-color: #2a2a2a; }
+      .cas code { color: #999; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Pivot — tests du découpage et de la lettre pivot</h1>
+  <p><a href="./">← Retour à l'application</a> · ⍽ = espace fine insécable, ␣ = espace insécable</p>
+  <div id="resume">Exécution…</div>
+  <div id="resultats"></div>
+  <script type="module" src="./js/tests.js"></script>
+</body>
+</html>
