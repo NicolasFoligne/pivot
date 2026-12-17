@@ -59,10 +59,13 @@ export class AfficheurMot {
     return this._position;
   }
 
-  afficherTitre(titre) {
+  /** Titre de chapitre ; avec plusieurs titres, les premiers (la partie) sont affichés au-dessus, en plus petit. */
+  afficherTitre(titres) {
+    const liste = Array.isArray(titres) ? titres : [titres];
     this.pivot.hidden = true;
     this.titre.hidden = false;
-    this.titre.textContent = titre;
+    this.titre.replaceChildren(...liste.map((t, k) =>
+      el('span', { class: k < liste.length - 1 ? 'mot-titre-partie' : 'mot-titre-chapitre' }, t)));
   }
 
   vider() {

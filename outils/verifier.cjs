@@ -343,10 +343,183 @@ async function navigateur(base) {
   await page.keyboard.press(' ');
   await capture('14-lecture-epub');
   ok(!(await page.isVisible('#ecran-lecture .mot-titre')), 'puis les mots du livre');
+
+  await phase3({ nav, page, contexte, base, livres, importerOk, texteStocke, capture, erreurs });
   fs.rmSync(dossierLivres, { recursive: true, force: true });
 
   ok(!erreurs.length, `aucune erreur JavaScript ni HTTP${erreurs.length ? '\n  ' + erreurs.join('\n  ') : ''}`);
   await nav.close();
+}
+
+// ---------------------------------------------------------------- Phase 3 : chapitres, statistiques, sauvegarde, hors ligne
+async function phase3({ nav, page, base, livres, importerOk, texteStocke, capture, erreurs }) {
+  const niveaux = (t) => t.chapitres.map((c) => `${c.niveau ?? 1}:${c.titre}`).join(' / ');
+  await page.click('.onglet[data-ecran="bibliotheque"]');
+
+  // Chapitres sur deux niveaux : ePub
+  await importerOk(livres.epubParties);
+  const parties = await texteStocke('Le Livre en parties');
+  ok(parties && niveaux(parties) === '1:Première partie / 2:Chapitre 1 / 2:Chapitre 2 / 1:Seconde partie / 2:Chapitre 3',
+    `ePub : parties et chapitres (${parties && niveaux(parties)})`);
+  if (parties) {
+    ok(parties.chapitres[0].indexDebut === parties.chapitres[1].indexDebut, 'ePub : une partie sans texte commence avec son premier chapitre');
+    ok(!/Première partie|Chapitre 1 /.test(parties.mots) && parties.mots.includes('Introduction de la seconde partie.'), 'ePub : intertitres non répétés, introduction de partie conservée');
+  }
+  // … et PDF (signets imbriqués)
+  await importerOk(livres.pdfParties);
+  const pdfParties = await texteStocke('Le PDF en parties');
+  ok(pdfParties && niveaux(pdfParties) === '1:Première partie / 2:Chapitre 1 / 2:Chapitre 2 / 1:Seconde partie / 2:Chapitre 3',
+    `PDF : signets sur deux niveaux (${pdfParties && niveaux(pdfParties)})`);
+
+  // Lecture : titre de la partie au-dessus du titre du chapitre, liste des chapitres en retrait
+  const { modifierReglages } = { modifierReglages: (r) => page.evaluate(async (x) => (await import('./js/reglages.js')).modifierReglages(x), r) };
+  await modifierReglages({ vitesse: 500, pausesPonctuation: false, montee: { active: false } });
+  await page.click('.carte-livre:has-text("Le Livre en parties") .carte-livre-principal');
+  await page.waitForSelector('#ecran-lecture.avec-livre');
+  await page.keyboard.press(' ');
+  await page.waitForTimeout(500);
+  const titres = await page.$$eval('#ecran-lecture .mot-titre span', (l) => l.map((e) => `${e.className}=${e.textContent}`));
+  ok(JSON.stringify(titres) === JSON.stringify(['mot-titre-partie=Première partie', 'mot-titre-chapitre=Chapitre 1']), `titre de partie au-dessus du chapitre (${titres.join(' / ')})`);
+  await capture('30-titre-partie');
+  await page.waitForTimeout(3500);            // 1,5 s de titre puis environ 2 s de mots à 500 mots/min
+  await page.keyboard.press(' ');
+  await page.click('[aria-label="Chapitres"]');
+  await page.waitForSelector('.liste-chapitres');
+  ok((await page.locator('.chapitre-sous').count()) === 3 && /Chapitre 1/.test(await page.textContent('.chapitre-actuel')), 'liste des chapitres : sous-chapitres en retrait, chapitre en cours signalé');
+  await page.waitForTimeout(400);           // fin de l'animation d'ouverture
+  await capture('31-chapitres');
+  await page.click('.chapitre:has-text("Chapitre 3")');
+  await page.waitForTimeout(200);
+  const entete = await page.textContent('.lecture-chapitre');
+  ok(entete === 'Seconde partie · Chapitre 3', `en-tête à la pause : partie · chapitre (« ${entete} »)`);
+
+  // Statistiques
+  await page.click('.onglet[data-ecran="statistiques"]');
+  await page.waitForSelector('.stats-tuiles');
+  const stats = await page.evaluate(async () => {
+    const { lireStats } = await import('./js/livres.js');
+    const { stats } = await lireStats();
+    return stats;
+  });
+  const duLivre = stats.filter((e) => e.titre === 'Le Livre en parties');
+  const mots = duLivre.reduce((a, e) => a + e.mots, 0);
+  const ms = duLivre.reduce((a, e) => a + e.ms, 0);
+  const tranche = duLivre.reduce((a, e) => a + e.tranches[2].mots, 0);
+  ok(mots > 0 && ms > 0, `statistiques enregistrées à la pause (${mots} mots, ${(ms / 1000).toFixed(1)} s)`);
+  const reelle = mots / (ms / 60000);
+  ok(reelle > 440 && reelle < 520, `vitesse réelle cohérente à 500 mots/min sans pauses de ponctuation (${Math.round(reelle)} mots/min)`);
+  ok(tranche === mots, `chaque mot rangé dans la tranche 500–624 (${tranche}/${mots})`);
+  // 4 s de lecture dont 1,5 s de titre : le temps compté reste nettement sous 4 s.
+  ok(ms < 3200, `le titre de chapitre (1,5 s) n’est pas compté comme temps de lecture (${(ms / 1000).toFixed(1)} s comptées)`);
+  ok(await page.isVisible('.stats-colonne[aria-pressed="true"] .stats-barre'), 'historique : barre du jour, détail affiché');
+  ok(/mots\/min en moyenne/.test(await page.textContent('.stats-detail')), `détail du jour (« ${(await page.textContent('.stats-detail')).replace(/\s+/g, ' ')} »)`);
+  ok(await page.isVisible('.stats-livre:has-text("Le Livre en parties")'), 'statistiques par livre');
+  await capture('32-statistiques');
+  await page.evaluate(() => document.querySelector('#ecran-statistiques').scrollTo(0, 10000));
+  await capture('32b-statistiques-suite');
+  await page.click('.stats-livre:has-text("Le Livre en parties")');
+  ok(await page.isVisible('.feuille .stats-tranches'), 'détail d’un livre : tranches de vitesse');
+  await page.click('.feuille [aria-label="Fermer"]');
+
+  // Export de la sauvegarde
+  await page.click('.onglet[data-ecran="reglages"]');
+  await page.click('#bouton-exporter');
+  await page.waitForSelector('#lien-sauvegarde');
+  await page.waitForTimeout(400);
+  await capture('33-export');
+  const [telechargement] = await Promise.all([page.waitForEvent('download'), page.click('#lien-sauvegarde')]);
+  const cheminSauvegarde = path.join(path.dirname(livres.epub), telechargement.suggestedFilename());
+  await telechargement.saveAs(cheminSauvegarde);
+  const sauvegarde = JSON.parse(fs.readFileSync(cheminSauvegarde, 'utf8'));
+  ok(/^pivot-sauvegarde-\d{4}-\d{2}-\d{2}\.json$/.test(telechargement.suggestedFilename()), `fichier ${telechargement.suggestedFilename()}`);
+  ok(sauvegarde.application === 'pivot' && sauvegarde.livres.length === 4 && sauvegarde.stats.length >= 1 && sauvegarde.marquePages.length >= 1 && sauvegarde.reglages.vitesse === 500,
+    `sauvegarde : ${sauvegarde.livres.length} livres, ${sauvegarde.marquePages.length} marque-pages, ${sauvegarde.stats.length} stats, réglages`);
+  ok(sauvegarde.livres.every((l) => !('couverture' in l) && !('blocs' in l) && !('mots' in l)) && !/"blocs"|"phrases"/.test(JSON.stringify(sauvegarde)),
+    'sauvegarde : ni texte des livres, ni couvertures, ni fichiers');
+  await page.click('.feuille [aria-label="Fermer"]');
+  const marqueOrigine = await page.evaluate(async () => {
+    const { listerLivres } = await import('./js/livres.js');
+    return (await listerLivres()).find((l) => l.titre === 'Le Livre en parties').pourcentage;
+  });
+
+  // Import sur un « nouvel appareil » (contexte vierge), puis hors ligne
+  const contexte2 = await nav.newContext({ ...devices['iPhone 13'], locale: 'fr-FR', serviceWorkers: 'allow', deviceScaleFactor: 1 });
+  const page2 = await contexte2.newPage();
+  page2.on('pageerror', (e) => erreurs.push(`pageerror (2) : ${e.message}`));
+  page2.on('console', (m) => { if (m.type() === 'error') erreurs.push(`console (2) : ${m.text()}`); });
+  page2.on('response', (r) => { if (r.status() >= 400) erreurs.push(`HTTP ${r.status()} (2) : ${r.url()}`); });
+  await page2.goto(`${base}#/reglages`);
+  await page2.waitForSelector('#bouton-exporter');
+  await page2.setInputFiles('#fichier-sauvegarde', cheminSauvegarde);
+  await page2.waitForSelector('#confirmer-import');
+  await page2.waitForTimeout(400);
+  await page2.screenshot({ path: CAPTURES ? path.join(CAPTURES, '34-import-confirmation.png') : path.join(os.tmpdir(), 'x.png') });
+  await page2.click('#confirmer-import');
+  await page2.waitForSelector('#livres-a-reimporter');
+  ok((await page2.locator('#livres-a-reimporter li').count()) === 4, 'import : liste des 4 livres à réimporter');
+  await page2.waitForTimeout(400);
+  if (CAPTURES) await page2.screenshot({ path: path.join(CAPTURES, '35-import-termine.png') });
+  ok((await page2.evaluate(async () => (await import('./js/reglages.js')).lireReglages().vitesse)) === 500, 'import : réglages restaurés');
+  await page2.click('.feuille >> text=Voir la bibliothèque');
+  await page2.waitForSelector('.carte-attendue');
+  ok(/À réimporter \(4\)/.test(await page2.textContent('#ecran-bibliotheque')), 'bibliothèque : section « À réimporter (4) »');
+  if (CAPTURES) await page2.screenshot({ path: path.join(CAPTURES, '36-a-reimporter.png') });
+
+  // Réimport du fichier : marque-page et statistiques rattachés par empreinte SHA-256
+  await page2.setInputFiles('#ecran-bibliotheque input[type=file]', livres.epubParties);
+  await page2.waitForSelector('.carte-livre:not(.carte-attendue):has-text("Le Livre en parties")', { timeout: 60000 });
+  const reimporte = await page2.evaluate(async () => {
+    const { listerLivres, listerAttendus, lireStats } = await import('./js/livres.js');
+    const livre = (await listerLivres()).find((l) => l.titre === 'Le Livre en parties');
+    const { stats } = await lireStats();
+    return { pourcentage: livre.pourcentage, attendus: (await listerAttendus()).length, mots: stats.filter((e) => e.livreId === livre.id).reduce((a, e) => a + e.mots, 0) };
+  });
+  const motsOrigine = mots;
+  ok(reimporte.attendus === 3, 'livre réimporté : retiré de la liste « À réimporter »');
+  ok(reimporte.pourcentage === marqueOrigine && marqueOrigine > 0, `livre réimporté : marque-page retrouvé (${reimporte.pourcentage} %)`);
+  ok(reimporte.mots === motsOrigine, `livre réimporté : statistiques rattachées (${reimporte.mots} mots)`);
+
+  // Réimporter la même sauvegarde ne compte rien en double
+  await page2.click('.onglet[data-ecran="reglages"]');
+  await page2.setInputFiles('#fichier-sauvegarde', cheminSauvegarde);
+  await page2.click('#confirmer-import');
+  await page2.waitForSelector('#livres-a-reimporter, .feuille >> text=Import terminé');
+  await page2.click('.feuille >> text=OK');
+  const total2 = await page2.evaluate(async () => (await (await import('./js/livres.js')).lireStats()).stats.reduce((a, e) => a + e.mots, 0));
+  const totalOrigine = stats.reduce((a, e) => a + e.mots, 0);
+  ok(total2 === totalOrigine, `même sauvegarde importée deux fois : pas de doublon (${total2} mots, comme à l’export)`);
+
+  // Hors ligne complet : application, tests.html, import d'un PDF (pdf.js et son worker), lecture, stats, export
+  await page2.evaluate(() => navigator.serviceWorker.ready);
+  await page2.reload();
+  await page2.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await contexte2.setOffline(true);
+  await page2.goto(`${base}tests.html`);
+  await page2.waitForFunction(() => window.resultatTests, null, { timeout: 15000 }).catch(() => {});
+  const r2 = await page2.evaluate(() => window.resultatTests);
+  ok(r2 && r2.echecs === 0, `hors ligne : tests.html (${r2 ? `${r2.total - r2.echecs}/${r2.total}` : 'non chargé'})`);
+  await page2.goto(`${base}#/bibliotheque`);
+  await page2.waitForSelector('#bouton-importer');
+  await page2.setInputFiles('#ecran-bibliotheque input[type=file]', livres.pdf);
+  const pdfHorsLigne = await page2.waitForSelector('.carte-livre:has-text("Le Livre de test PDF")', { timeout: 60000 }).catch(() => null);
+  ok(!!pdfHorsLigne, 'hors ligne : import d’un PDF (pdf.js et son worker en cache)');
+  await page2.setInputFiles('#ecran-bibliotheque input[type=file]', livres.epub);
+  const epubHorsLigne = await page2.waitForSelector('.carte-livre:has-text("Le Voyage")', { timeout: 60000 }).catch(() => null);
+  ok(!!epubHorsLigne, 'hors ligne : import d’un ePub (JSZip en cache)');
+  await page2.click('.carte-livre:has-text("Le Voyage") .carte-livre-principal');
+  await page2.waitForSelector('#ecran-lecture.avec-livre');
+  await page2.keyboard.press(' ');
+  await page2.waitForTimeout(2500);
+  await page2.keyboard.press(' ');
+  await page2.click('.onglet[data-ecran="statistiques"]');
+  await page2.waitForSelector('.stats-tuiles');
+  ok(/Le Voyage/.test(await page2.textContent('#ecran-statistiques')), 'hors ligne : lecture et statistiques');
+  await page2.click('.onglet[data-ecran="reglages"]');
+  await page2.click('#bouton-exporter');
+  ok(!!(await page2.waitForSelector('#lien-sauvegarde', { timeout: 5000 }).catch(() => null)), 'hors ligne : export de la sauvegarde');
+  if (CAPTURES) await page2.screenshot({ path: path.join(CAPTURES, '37-hors-ligne-export.png') });
+  await contexte2.setOffline(false);
+  await contexte2.close();
 }
 
 (async () => {

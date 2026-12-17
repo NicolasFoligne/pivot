@@ -99,24 +99,32 @@ function memeTitre(a, b) {
 
 /**
  * Parcourt un document XHTML et ajoute ses paragraphes aux blocs.
- * etat : { blocs, bloc } (bloc courant) ; ancres : Map(id → titre de chapitre) pour ce fichier.
- * Un titre (h1…h6) identique au titre du chapitre qui vient de commencer n'est pas répété.
+ * etat : { blocs, bloc } (bloc courant) ; ancres : Map(id → [{ titre, niveau }]) pour ce fichier
+ * (une simple chaîne est acceptée comme titre de niveau 1).
+ * Un intertitre (h1…h6) identique au titre d'un chapitre qui vient de commencer (y compris
+ * la partie qui l'englobe) n'est pas répété.
  */
 export function extraireParagraphes(doc, etat, ancres = new Map()) {
   let tampon = '';
   let titreEnCours = false;
-  const nouveauBloc = (titre) => {
+  etat.titresRecents ??= [];
+  const ouvrir = (entrees) => {
     vider();
-    etat.bloc = { titre, paragraphes: [] };
-    etat.blocs.push(etat.bloc);
+    const liste = Array.isArray(entrees) ? entrees : [{ titre: entrees, niveau: 1 }];
+    for (const { titre, niveau } of liste) {
+      etat.bloc = { titre, paragraphes: [], ...(niveau > 1 ? { niveau } : {}) };
+      etat.blocs.push(etat.bloc);
+      if (titre) etat.titresRecents.push(titre);
+    }
   };
   function vider() {
     const texte = tampon.replace(/[ \t\n\r\f]+/gu, ' ').trim();
     tampon = '';
     if (!texte) return;
     if (!etat.bloc) { etat.bloc = { titre: null, paragraphes: [] }; etat.blocs.push(etat.bloc); }
-    if (titreEnCours && !etat.bloc.paragraphes.length && memeTitre(texte, etat.bloc.titre)) return;
+    if (titreEnCours && !etat.bloc.paragraphes.length && etat.titresRecents.some((t) => memeTitre(texte, t))) return;
     etat.bloc.paragraphes.push(texte);
+    etat.titresRecents = [];
   }
   function parcourir(noeud) {
     for (const enfant of noeud.childNodes) {
@@ -124,7 +132,7 @@ export function extraireParagraphes(doc, etat, ancres = new Map()) {
       if (enfant.nodeType !== 1) continue;
       const nom = enfant.localName.toLowerCase();
       const id = enfant.getAttribute('id');
-      if (id && ancres.has(id)) { nouveauBloc(ancres.get(id)); ancres.delete(id); }
+      if (id && ancres.has(id)) { ouvrir(ancres.get(id)); ancres.delete(id); }
       if (aIgnorer(enfant, nom)) continue;
       if (nom === 'br') { tampon += ' '; continue; }
       const bloc = BLOCS.has(nom);
@@ -137,10 +145,10 @@ export function extraireParagraphes(doc, etat, ancres = new Map()) {
     }
   }
   const corps = doc.body ?? doc.getElementsByTagNameNS('*', 'body')[0] ?? doc.documentElement;
-  if (ancres.has('')) { nouveauBloc(ancres.get('')); ancres.delete(''); }
+  if (ancres.has('')) { ouvrir(ancres.get('')); ancres.delete(''); }
   parcourir(corps);
   vider();
-  // Ancres jamais rencontrées (id absent) : chapitre vide ignoré.
+  // Ancres jamais rencontrées (id absent) : chapitre ignoré.
 }
 
 function analyserXml(texte, type = 'application/xml') {
@@ -154,44 +162,59 @@ function analyserXhtml(texte) {
 
 const parNom = (doc, nom) => [...doc.getElementsByTagNameNS('*', nom)];
 
-/** Table des matières : [{ titre, fichier, ancre }] (niveau principal). */
+/**
+ * Table des matières : [{ titre, fichier, ancre, niveau }] dans l'ordre de lecture,
+ * sur deux niveaux (ex. parties puis chapitres). S'il n'y a qu'une entrée racine (souvent
+ * le titre du livre), on part de ses enfants.
+ */
 function tableDesMatieres(manifeste, spineToc, lire) {
   const nav = [...manifeste.values()].find((i) => i.proprietes.includes('nav'));
   const ncx = (spineToc && manifeste.get(spineToc)) || [...manifeste.values()].find((i) => i.type === 'application/x-dtbncx+xml');
+  const nettoyer = (t) => (t ?? '').replace(/\s+/gu, ' ').trim();
   return (async () => {
     if (nav) {
       const doc = analyserXhtml(await lire(nav.chemin));
       if (doc) {
         const navs = [...doc.getElementsByTagNameNS('*', 'nav')];
         const toc = navs.find((n) => /\btoc\b/u.test(typeEpub(n))) ?? navs[0];
-        let liste = toc && [...toc.children].find((e) => e.localName === 'ol');
-        let items = liste ? [...liste.children].filter((e) => e.localName === 'li') : [];
-        if (items.length === 1) {
-          const sous = [...items[0].children].find((e) => e.localName === 'ol');
-          if (sous) items = [...sous.children].filter((e) => e.localName === 'li');
-        }
-        const entrees = items.map((li) => {
+        const enfants = (parent) => {
+          const liste = parent && [...parent.children].find((e) => e.localName === 'ol');
+          return liste ? [...liste.children].filter((e) => e.localName === 'li') : [];
+        };
+        let items = enfants(toc);
+        if (items.length === 1 && enfants(items[0]).length) items = enfants(items[0]);
+        const entree = (li, niveau) => {
           const a = [...li.children].find((e) => e.localName === 'a' || e.localName === 'span');
           const href = a?.getAttribute('href');
-          return href ? { titre: a.textContent.replace(/\s+/gu, ' ').trim(), fichier: resoudreChemin(nav.chemin, href), ancre: ancreDe(href) } : null;
-        }).filter((e) => e?.titre);
-        if (entrees.length) return entrees;
+          const titre = nettoyer(a?.textContent);
+          return href && titre ? { titre, fichier: resoudreChemin(nav.chemin, href), ancre: ancreDe(href), niveau } : null;
+        };
+        const entrees = [];
+        for (const li of items) {
+          entrees.push(entree(li, 1));
+          for (const sous of enfants(li)) entrees.push(entree(sous, 2));
+        }
+        if (entrees.some(Boolean)) return entrees.filter(Boolean);
       }
     }
     if (ncx) {
       const doc = analyserXml(await lire(ncx.chemin));
       const carte = doc && parNom(doc, 'navMap')[0];
       if (carte) {
-        let points = [...carte.children].filter((e) => e.localName === 'navPoint');
-        if (points.length === 1) {
-          const sous = [...points[0].children].filter((e) => e.localName === 'navPoint');
-          if (sous.length) points = sous;
-        }
-        return points.map((p) => {
-          const titre = parNom(p, 'text')[0]?.textContent.replace(/\s+/gu, ' ').trim();
+        const points = (parent) => [...parent.children].filter((e) => e.localName === 'navPoint');
+        let racines = points(carte);
+        if (racines.length === 1 && points(racines[0]).length) racines = points(racines[0]);
+        const entree = (p, niveau) => {
+          const titre = nettoyer(parNom(p, 'text')[0]?.textContent);
           const src = parNom(p, 'content')[0]?.getAttribute('src');
-          return titre && src ? { titre, fichier: resoudreChemin(ncx.chemin, src), ancre: ancreDe(src) } : null;
-        }).filter(Boolean);
+          return titre && src ? { titre, fichier: resoudreChemin(ncx.chemin, src), ancre: ancreDe(src), niveau } : null;
+        };
+        const entrees = [];
+        for (const p of racines) {
+          entrees.push(entree(p, 1));
+          for (const sous of points(p)) entrees.push(entree(sous, 2));
+        }
+        return entrees.filter(Boolean);
       }
     }
     return [];
@@ -277,7 +300,9 @@ export async function extraireEpub(octets, { progression = () => {}, signal } = 
     for (const e of toc) {
       if (!ancresParFichier.has(e.fichier)) ancresParFichier.set(e.fichier, new Map());
       const ancres = ancresParFichier.get(e.fichier);
-      if (!ancres.has(e.ancre)) ancres.set(e.ancre, e.titre);
+      // Une partie et son premier chapitre peuvent pointer au même endroit : on garde les deux.
+      if (!ancres.has(e.ancre)) ancres.set(e.ancre, []);
+      ancres.get(e.ancre).push({ titre: e.titre, niveau: e.niveau });
     }
 
     const etat = { blocs: [], bloc: null };
@@ -289,7 +314,7 @@ export async function extraireEpub(octets, { progression = () => {}, signal } = 
       if (!toc.length) {
         // Pas de table des matières : un chapitre par fichier, titré par son premier intertitre.
         const h = doc.querySelector?.('h1, h2, h3');
-        ancres = new Map([['', h ? h.textContent.replace(/\s+/gu, ' ').trim() : null]]);
+        ancres = new Map([['', [{ titre: h ? h.textContent.replace(/\s+/gu, ' ').trim() : null, niveau: 1 }]]]);
       }
       extraireParagraphes(doc, etat, ancres);
       progression((i + 1) / lecture.length);

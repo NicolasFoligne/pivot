@@ -1,7 +1,7 @@
 // Écran Bibliothèque : liste des livres, import ePub / PDF, texte de démonstration.
 
 import { el, toast, feuille, confirmer } from '../ui.js';
-import { listerLivres, ajouterDemo, supprimerLivre } from '../livres.js';
+import { listerLivres, ajouterDemo, supprimerLivre, listerAttendus, oublierAttendu } from '../livres.js';
 import { importerFichier } from '../import/importer.js';
 import { MESSAGES } from '../import/erreurs.js';
 import { DEMO } from '../demo.js';
@@ -135,11 +135,48 @@ export function creerEcranBibliotheque({ ouvrirLivre, livreSupprime }) {
     ]);
   }
 
+  // ----- Livres à réimporter (sauvegarde importée : le fichier n'y est pas) -----
+  function carteAttendue(livre) {
+    const details = [livre.auteur, FORMATS[livre.format], livre.nomFichier].filter(Boolean).join(' · ');
+    return el('div', { class: 'carte-livre carte-attendue', dataset: { id: livre.id } },
+      el('button', { class: 'carte-livre-principal', onclick: () => optionsAttendu(livre) },
+        el('div', { class: 'couverture couverture-vide', 'aria-hidden': 'true' }, (livre.titre || '?').trim()[0]),
+        el('div', { class: 'carte-livre-infos' },
+          el('div', { class: 'carte-livre-titre' }, livre.titre),
+          el('div', { class: 'carte-livre-auteur' }, details),
+          el('div', { class: 'carte-livre-progression' },
+            el('span', {}, livre.pourcentage ? `Marque-page à ${livre.pourcentage} % · à réimporter` : 'À réimporter')))),
+      el('button', { class: 'bouton-icone', 'aria-label': `Options pour ${livre.titre}`, onclick: () => optionsAttendu(livre) }, '⋯'));
+  }
+
+  function optionsAttendu(livre) {
+    const f = feuille(livre.titre, [
+      el('p', {}, "Ce livre vient d'une sauvegarde : son fichier n'y est pas. Importez le même fichier"
+        + (livre.nomFichier ? ` (« ${livre.nomFichier} »)` : '') + ' : son marque-page et ses statistiques s’y rattacheront.'),
+      el('button', { class: 'bouton bouton-principal bouton-large', onclick: () => { f.fermer(); selecteur.click(); } }, 'Importer le fichier'),
+      el('button', {
+        class: 'bouton bouton-large',
+        onclick: async () => {
+          f.fermer();
+          const ok = await confirmer(`Retirer « ${livre.titre} » de la liste des livres à réimporter ? Son marque-page sera perdu ; ses statistiques restent.`, { libelleOk: 'Retirer', danger: true });
+          if (!ok) return;
+          await oublierAttendu(livre.id);
+          afficher();
+        },
+      }, 'Retirer de la liste'),
+    ]);
+  }
+
   async function afficher() {
     racine.hidden = false;
-    const livres = await listerLivres();
-    if (!livres.length) { liste.replaceChildren(etatVide()); return; }
+    const [livres, attendus] = await Promise.all([listerLivres(), listerAttendus()]);
+    if (!livres.length && !attendus.length) { liste.replaceChildren(etatVide()); return; }
     const elements = livres.map(carte);
+    if (attendus.length) {
+      elements.push(el('h2', { class: 'titre-section titre-attendus' }, `À réimporter (${attendus.length})`),
+        el('p', { class: 'reglage-aide' }, 'Livres de la sauvegarde importée : importez leur fichier pour retrouver marque-page et statistiques.'),
+        ...attendus.map(carteAttendue));
+    }
     if (!livres.some((l) => l.id === DEMO.id)) {
       elements.push(el('button', { class: 'lien', onclick: essayerDemo }, 'Ajouter le texte de démonstration'));
     }

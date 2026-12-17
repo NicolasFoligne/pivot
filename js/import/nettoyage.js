@@ -33,7 +33,9 @@ export function nettoyerParagraphe(texte) {
 export function nettoyerBlocs(blocs) {
   return blocs
     .map((b) => ({ ...b, titre: b.titre ? nettoyerParagraphe(b.titre) : null, paragraphes: b.paragraphes.map(nettoyerParagraphe).filter(Boolean) }))
-    .filter((b) => b.paragraphes.length);
+    // Un chapitre sans texte est gardé s'il a un titre : c'est peut-être une partie qui englobe
+    // les chapitres suivants (construireTexte décide).
+    .filter((b) => b.paragraphes.length || (b.titre && !b.navigation));
 }
 
 // ------------------------------------------------------------------ Mots coupés
@@ -201,7 +203,8 @@ export function filtrerPagesPdf(pages) {
  * Nouveau paragraphe : grand espace vertical, retrait de première ligne, tiret de dialogue,
  * ligne précédente courte terminée par une ponctuation finale, changement net de taille (titre).
  */
-export function paragraphesPdf(pages) {
+/** coupures : pages où commence un chapitre (signet) : leur première ligne ouvre un paragraphe. */
+export function paragraphesPdf(pages, { coupures = new Set() } = {}) {
   const paragraphes = [];
   let courant = null;
   let precedente = null;   // { ligne, page }
@@ -228,11 +231,14 @@ export function paragraphesPdf(pages) {
     }
     const interligne = mediane(ecarts) || corps * 1.3;
 
-    for (const ligne of p.lignes) {
+    p.lignes.forEach((ligne, rang) => {
       const texte = ligne.texte;
       const titre = ligne.taille > 1.15 * corps;
-      let nouveau = !courant;
-      if (courant && precedente) {
+      // Début d'une page de chapitre : nouveau paragraphe, sauf si la page précédente finit
+      // visiblement au milieu d'une phrase (ligne pleine sans ponctuation finale).
+      const suite = precedente && precedente.ligne.xFin >= finTypique - 2.5 * corps && !/[.!?…»:]$/u.test(precedente.ligne.texte);
+      let nouveau = !courant || (rang === 0 && coupures.has(p.numero) && !suite);
+      if (!nouveau && precedente) {
         const memePage = precedente.page === p.numero;
         const prec = precedente.ligne;
         const ecart = memePage ? ligne.y - prec.y : 0;
@@ -251,7 +257,7 @@ export function paragraphesPdf(pages) {
         courant.texte = joindreCesure(courant.texte, texte) ?? `${courant.texte} ${texte}`;
       }
       precedente = { ligne, page: p.numero, titre };
-    }
+    });
   }
   fermer();
   return paragraphes;
@@ -262,9 +268,9 @@ export function paragraphesPdf(pages) {
  * chapitres : [{ titre, page }] (signets du PDF) ; à défaut, repères de navigation toutes les 10 pages.
  */
 export function blocsPdf(pages, chapitres = []) {
-  const paragraphes = paragraphesPdf(filtrerPagesPdf(pages));
   const nbPages = pages.length ? Math.max(...pages.map((p) => p.numero)) : 0;
   let decoupage = [...chapitres].filter((c) => c.titre && c.page >= 1).sort((a, b) => a.page - b.page);
+  const paragraphes = paragraphesPdf(filtrerPagesPdf(pages), { coupures: new Set(decoupage.map((c) => c.page)) });
   if (!decoupage.length && nbPages > 10) {
     decoupage = [];
     for (let debut = 1; debut <= nbPages; debut += 10) {
@@ -273,19 +279,24 @@ export function blocsPdf(pages, chapitres = []) {
   }
   const blocs = [];
   let bloc = { titre: null, paragraphes: [] };
+  let titresRecents = [];
   let i = 0;
   for (const par of paragraphes) {
     while (i < decoupage.length && decoupage[i].page <= par.page) {
       if (bloc.paragraphes.length || bloc.titre) blocs.push(bloc);
-      bloc = { titre: decoupage[i].titre, paragraphes: [], ...(decoupage[i].navigation ? { navigation: true } : {}) };
+      const c = decoupage[i];
+      bloc = { titre: c.titre, paragraphes: [], ...(c.navigation ? { navigation: true } : {}), ...(c.niveau > 1 ? { niveau: c.niveau } : {}) };
+      if (!c.navigation) titresRecents.push(c.titre);
       i++;
     }
-    // Le titre du chapitre est déjà affiché par le lecteur : on ne le répète pas.
-    if (!bloc.paragraphes.length && bloc.titre && !bloc.navigation && memeTitre(par.texte, bloc.titre)) continue;
+    // Le titre du chapitre (et celui de la partie qui l'englobe) est déjà affiché par le lecteur.
+    if (!bloc.paragraphes.length && titresRecents.some((t) => memeTitre(par.texte, t))) continue;
     bloc.paragraphes.push(par.texte);
+    titresRecents = [];
   }
   blocs.push(bloc);
-  return blocs.filter((b) => b.paragraphes.length);
+  // Chapitres situés après le dernier paragraphe : ignorés.
+  return blocs.filter((b) => b.paragraphes.length || (b.titre && !b.navigation));
 }
 
 const normaliserTitre = (t) => (t ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();

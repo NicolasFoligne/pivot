@@ -55,7 +55,7 @@ Dépôt public : jamais de livre de test (.epub, .pdf) ni de donnée personnelle
   diffère, recherche du contexte (mots normalisés sans ponctuation), sinon position proportionnelle. Enregistré à la pause,
   toutes les 5 s de lecture, à chaque déplacement à la pause et quand l'application passe en arrière-plan.
 - **IndexedDB** (`db.js`, base `pivot`) : migrations dans `MIGRATIONS` (ne jamais modifier une migration publiée) ;
-  v1 : `livres`, `textes`, `progression`. **localStorage** : `pivot.reglages`, `pivot.dernierLivre`, `pivot.premierLancement`.
+  v1 : `livres`, `textes`, `progression` ; v2 : `stats`, `attendus`. **localStorage** : `pivot.reglages`, `pivot.dernierLivre`, `pivot.premierLancement`.
 - `navigator.storage.persist()` au premier lancement.
 - **Mises à jour** : `VERSION` identique dans `sw.js` et `js/version.js` ; tout fichier dans `FICHIERS` de `sw.js` ;
   bannière « Nouvelle version disponible » → message `activer` → `skipWaiting` → rechargement.
@@ -102,9 +102,35 @@ Dépôt public : jamais de livre de test (.epub, .pdf) ni de donnée personnelle
 - Tests : `tests.html` (nettoyage PDF, extraction ePub, DRM, SHA-256, format) ; `outils/verifier.cjs` importe de vrais
   fichiers fabriqués par `outils/livres-essai.cjs` dans un dossier temporaire.
 
+## Phase 3 (v0.3.0) — décisions validées par l'utilisateur
+
+- **Chapitres sur deux niveaux** (parties puis chapitres) : table des matières ePub (nav ou NCX) et signets PDF.
+  Blocs et chapitres portent `niveau: 2` pour un sous-chapitre (absent = 1). Une partie sans texte propre est gardée
+  et commence au même mot que son premier chapitre ; un titre sans texte qui n'englobe rien (« Couverture ») est ignoré
+  (`construireTexte`). Pause de titre unique de 1,5 s : titre de la partie (petit, au-dessus) + titre du chapitre
+  (`titresA`) ; en-tête à la pause « Partie · Chapitre » (`cheminChapitre`). Intertitres égaux au titre du chapitre
+  ou de sa partie non répétés (ePub et PDF). PDF : la première ligne d'une page de signet ouvre un paragraphe, sauf
+  si la page précédente finit au milieu d'une phrase. Les livres importés avant la v0.3.0 gardent un seul niveau.
+  Liste des chapitres : sous-chapitres en retrait, position en %, chapitre en cours signalé et visible.
+- **Statistiques** (`js/stats.js`, magasin `stats`, clé `AAAA-MM-JJ|livreId`) : temps réel d'affichage de chaque mot
+  pendant la lecture ; arrêt à la pause, au titre de chapitre (non compté) et à la fin ; plafond 150 % de la durée
+  prévue + 50 ms ; un mot interrompu avant la moitié de sa durée compte dans le temps mais pas dans les mots.
+  Tranche = vitesse instantanée du mot arrondie (montée comprise). Mots relus (recul de 5 mots) recomptés.
+  Écriture à chaque pause, toutes les 5 s de lecture et en arrière-plan. **Conservées quand on supprime un livre**
+  (« supprimé » dans la liste par livre ; rattachées s'il est réimporté). Historique : barres = temps lu par jour
+  (couleur `--accent`, validée en clair et en sombre), le jour touché est détaillé (temps, mots, vitesse moyenne).
+- **Sauvegarde** (`js/sauvegarde.js`, format 1) : `{ application: 'pivot', format, version, date, reglages, livres
+  (sans couverture ni texte), marquePages, stats }`. Export : fichier préparé puis feuille « Enregistrer ou partager… »
+  (Web Share avec fichier, si disponible) et « Télécharger le fichier ». Import **par fusion** : réglages remplacés ;
+  marque-page le plus récent (`maj`) par livre ; stats : pour un même jour et un même livre, la mesure la plus longue
+  (import idempotent) ; livres absents → magasin `attendus` (« À réimporter » dans la bibliothèque, retirés à
+  l'import du même fichier). Le texte de démonstration est recréé s'il était dans la sauvegarde.
+- **IndexedDB v2** : magasins `stats` et `attendus`.
+- Hors ligne vérifié par `outils/verifier.cjs` : tests.html, import PDF (pdf.js + worker) et ePub, lecture, stats, export.
+
 ## État des phases
 
 - **Phase 1** (v0.1.0) : architecture, format interne, écrans et navigation, moteur, découpage, vitesse et montée,
   commandes et gestes, Réglages, tests.html, service worker, manifest, icônes ; texte de démonstration.
 - **Phase 2** (v0.2.0) : import ePub/PDF, nettoyage, SHA-256, bibliothèque (couverture, auteur, % lu, suppression), marque-page, erreurs claires.
-- Phase 3 : chapitres (TOC ePub, signets PDF), statistiques (tranches de vitesse), export/import, hors ligne complet.
+- **Phase 3** (v0.3.0) : chapitres sur deux niveaux, statistiques (tranches de vitesse, 30 jours), export/import de sauvegarde, hors ligne complet.

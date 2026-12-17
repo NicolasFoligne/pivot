@@ -13,6 +13,12 @@ export const MIGRATIONS = [
     db.createObjectStore('textes', { keyPath: 'id' });
     db.createObjectStore('progression', { keyPath: 'livreId' });
   },
+  // v2 (phase 3) : stats (cumuls par jour et par livre, clé « AAAA-MM-JJ|livreId ») et
+  // attendus (livres d'une sauvegarde importée, à réimporter : leur fichier n'est pas dans la sauvegarde).
+  (db) => {
+    db.createObjectStore('stats', { keyPath: 'cle' });
+    db.createObjectStore('attendus', { keyPath: 'id' });
+  },
 ];
 
 export const VERSION_DB = MIGRATIONS.length;
@@ -70,6 +76,28 @@ export function ecrireTout(entrees) {
   return transaction(magasins, 'readwrite', (tx) => {
     for (const [m, v] of entrees) tx.objectStore(m).put(v);
   });
+}
+
+/**
+ * Lit puis réécrit des enregistrements dans une seule transaction :
+ * pour chaque valeur, fn(ancien | undefined, valeur) donne ce qu'il faut écrire (ou null pour ne rien écrire).
+ */
+export function fusionner(magasin, cle, valeurs, fn) {
+  return transaction([magasin], 'readwrite', (tx) => {
+    const store = tx.objectStore(magasin);
+    for (const v of valeurs) {
+      const req = store.get(v[cle]);
+      req.onsuccess = () => {
+        const resultat = fn(req.result, v);
+        if (resultat) store.put(resultat);
+      };
+    }
+  });
+}
+
+/** Lit plusieurs magasins en entier dans une seule transaction (état cohérent). */
+export function lireTout(magasins) {
+  return transaction(magasins, 'readonly', (tx) => Promise.all(magasins.map((m) => enPromesse(tx.objectStore(m).getAll()))));
 }
 
 export function supprimerLivre(id) {

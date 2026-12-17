@@ -4,9 +4,10 @@ import { el, icone, feuille, dureeLisible, toast } from '../ui.js';
 import { AfficheurMot } from '../affichage.js';
 import { installerGestes } from '../gestes.js';
 import { Moteur, VITESSE_MIN, VITESSE_MAX, PAS_VITESSE, bornerVitesse } from '../moteur.js';
-import { chapitreDe, sommesFacteurs } from '../format-interne.js';
+import { chapitreDe, cheminChapitre, sommesFacteurs } from '../format-interne.js';
 import { lireReglages, modifierReglages, surReglages } from '../reglages.js';
-import { ouvrirLivre, enregistrerMarquePage } from '../livres.js';
+import { ouvrirLivre, enregistrerMarquePage, enregistrerStats } from '../livres.js';
+import { Collecteur } from '../stats.js';
 import { garderEcranAllume } from '../eveil.js';
 
 const CLE_DERNIER = 'pivot.dernierLivre';
@@ -14,6 +15,7 @@ const INTERVALLE_SAUVEGARDE = 5000;
 
 export function creerEcranLecture({ naviguer }) {
   const moteur = new Moteur();
+  const collecteur = new Collecteur({ maintenant: () => moteur.maintenant() });
   let courant = null;            // { livre, texte, sommes }
   let derniereSauvegarde = 0;
   let actif = false;
@@ -77,12 +79,15 @@ export function creerEcranLecture({ naviguer }) {
 
   // ----- Moteur -----
   moteur
-    .sur('mot', ({ index, mot, statique }) => {
+    .sur('mot', ({ mot, statique, vitesse, duree }) => {
       afficheur.afficher(mot);
+      if (!statique && moteur.enLecture && courant) {
+        collecteur.mot({ livreId: courant.livre.id, titre: courant.livre.titre, vitesse, duree });
+      }
       if (statique) sauvegarder(); else sauvegarderSiBesoin();
       if (!moteur.enLecture) majProgression();
     })
-    .sur('titre', ({ titre }) => afficheur.afficherTitre(titre))
+    .sur('titre', ({ titres }) => { collecteur.arreter(); afficheur.afficherTitre(titres); })
     .sur('vitesse', () => majVitesse())
     .sur('etat', (etat) => {
       const lecture = etat === 'lecture';
@@ -90,11 +95,11 @@ export function creerEcranLecture({ naviguer }) {
       boutonLire.replaceChildren(icone(lecture ? 'pause' : 'lire'));
       boutonLire.setAttribute('aria-label', lecture ? 'Pause' : 'Lire');
       garderEcranAllume(lecture);
-      if (!lecture) { sauvegarder(); majProgression(); }
+      if (!lecture) { collecteur.arreter(); sauvegarder(); majProgression(); }
       majIndication();
       majVitesse();
     })
-    .sur('fin', () => { majIndication(); sauvegarder(); });
+    .sur('fin', () => { collecteur.arreter(); majIndication(); sauvegarder(); });
 
   function basculer() {
     if (!courant) return;
@@ -155,8 +160,7 @@ export function creerEcranLecture({ naviguer }) {
     const secondes = ((sommes[n] - sommes[i]) * 60) / vitesse;
     barre.style.width = `${pourcentage}%`;
     texteProgression.textContent = `${pourcentage} % · ${dureeLisible(secondes)} restantes à ${vitesse} mots/min`;
-    const chapitre = chapitreDe(texte, i);
-    titreChapitre.textContent = chapitre?.titre ?? '';
+    titreChapitre.textContent = cheminChapitre(texte, i).map((c) => c.titre).join(' · ');
   }
 
   function sauvegarderSiBesoin() {
@@ -167,21 +171,33 @@ export function creerEcranLecture({ naviguer }) {
   function sauvegarder() {
     if (!courant) return;
     derniereSauvegarde = Date.now();
+    enregistrerStats(collecteur.extraire());
     enregistrerMarquePage(courant.livre.id, courant.texte, moteur.indexCourant()).catch((e) => console.warn(e));
   }
 
   function montrerChapitres() {
     if (!courant) return;
-    const { chapitres } = courant.texte;
-    const actuel = chapitreDe(courant.texte, moteur.indexCourant());
+    const { texte } = courant;
+    const { chapitres } = texte;
+    const i = moteur.indexCourant();
+    const actuel = chapitreDe(texte, i);
+    const n = Math.max(1, texte.mots.length - 1);
+    let boutonActuel = null;
     const contenu = chapitres.length
-      ? el('ul', { class: 'liste-chapitres' }, chapitres.map((c) =>
-        el('li', {}, el('button', {
-          class: `chapitre${c === actuel ? ' chapitre-actuel' : ''}`,
+      ? el('ul', { class: 'liste-chapitres' }, chapitres.map((c) => {
+        const bouton = el('button', {
+          class: ['chapitre', c.niveau > 1 ? 'chapitre-sous' : '', c === actuel ? 'chapitre-actuel' : '', c.indexDebut < (actuel?.indexDebut ?? 0) ? 'chapitre-lu' : ''].filter(Boolean).join(' '),
+          'aria-current': c === actuel ? 'true' : null,
           onclick: () => { moteur.allerA(c.indexDebut); f.fermer(); },
-        }, c.titre))))
+        }, el('span', { class: 'chapitre-titre' }, c.titre),
+        el('span', { class: 'chapitre-position' }, `${Math.round((c.indexDebut / n) * 100)} %`));
+        if (c === actuel) boutonActuel = bouton;
+        return el('li', {}, bouton);
+      }))
       : el('p', {}, "Ce texte n'a pas de chapitres.");
     const f = feuille('Chapitres', contenu);
+    // Le chapitre en cours est visible dès l'ouverture, même dans une longue table des matières.
+    requestAnimationFrame(() => boutonActuel?.scrollIntoView({ block: 'center' }));
   }
 
   surReglages((r) => {
@@ -204,6 +220,7 @@ export function creerEcranLecture({ naviguer }) {
 
   // ----- API de l'écran -----
   async function ouvrir(id) {
+    if (courant) { moteur.pause(); collecteur.arreter(); sauvegarder(); }
     const ouvert = await ouvrirLivre(id);
     if (!ouvert) { toast('Livre introuvable.'); return false; }
     const r = lireReglages();
@@ -240,6 +257,8 @@ export function creerEcranLecture({ naviguer }) {
   function fermerLivre(id) {
     if (courant?.livre.id !== id) return;
     moteur.pause();
+    collecteur.arreter();
+    enregistrerStats(collecteur.extraire());
     courant = null;
     racine.classList.remove('avec-livre');
     afficheur.vider();

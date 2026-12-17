@@ -4,7 +4,7 @@
 // La nouvelle version ne s'active pas toute seule : la page affiche
 // « Nouvelle version disponible » et envoie { type: 'activer' }.
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const CACHE = `pivot-${VERSION}`;
 
 const FICHIERS = [
@@ -37,6 +37,8 @@ const FICHIERS = [
   './js/affichage.js',
   './js/gestes.js',
   './js/tests.js',
+  './js/stats.js',
+  './js/sauvegarde.js',
   './js/import/importer.js',
   './js/import/erreurs.js',
   './js/import/epub.js',

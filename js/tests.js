@@ -1,10 +1,11 @@
 // Tests automatiques affichés par tests.html (vert = réussi, rouge = échec).
 // Couvre le tokenizer, la lettre pivot, les règles du moteur (minutage, montée,
-// phrases, chapitres, marque-page) et l'import (nettoyage PDF, extraction ePub, DRM, empreinte).
+// phrases, chapitres, marque-page), l'import (nettoyage PDF, extraction ePub, DRM, empreinte),
+// les chapitres sur deux niveaux, les statistiques et la sauvegarde.
 
 import { segmenter, VERSION_TOKENIZER } from './tokenizer.js';
 import { indexPivot, decouperMot } from './pivot.js';
-import { construireTexte, ciblePhrasePrecedente, cibleSuivante, facteurDuree } from './format-interne.js';
+import { construireTexte, ciblePhrasePrecedente, cibleSuivante, facteurDuree, cheminChapitre, titresA } from './format-interne.js';
 import { Moteur, vitesseMontee, bornerVitesse } from './moteur.js';
 import { creerMarquePage, repositionner } from './marque-page.js';
 import { DEMO } from './demo.js';
@@ -15,6 +16,8 @@ import {
 import { construireLignes } from './import/pdf.js';
 import { extraireParagraphes, resoudreChemin, estProtege } from './import/epub.js';
 import { empreinte, detecterFormat } from './import/importer.js';
+import { indiceTranche, Collecteur, cumuler, agreger, derniersJours, jourLocal, fusionnerEnregistrement } from './stats.js';
+import { construireSauvegarde, analyserSauvegarde, planifierImport, nomFichierSauvegarde, ErreurSauvegarde } from './sauvegarde.js';
 
 const F = '\u202F';   // espace fine insécable
 const I = '\u00A0';   // espace insécable
@@ -333,6 +336,133 @@ cas('format : signature %PDF', detecterFormat('livre.pdf', octetsDe('%PDF-1.7\n'
 cas('format : signature ZIP → ePub', detecterFormat('livre.epub', octetsDe('PK\u0003\u0004xx')), 'epub');
 cas('format : .pdf qui n’en est pas un → corrompu', detecterFormat('livre.pdf', octetsDe('bonjour')), 'corrompu');
 cas('format : autre fichier → non pris en charge', detecterFormat('notes.txt', octetsDe('bonjour')), 'inconnu');
+
+
+// ---------------------------------------------------------------- Chapitres sur deux niveaux
+section('Chapitres : parties et sous-chapitres');
+{
+  const t = construireTexte([
+    { titre: 'Couverture', paragraphes: [] },
+    { titre: 'Première partie', paragraphes: [] },
+    { titre: 'Chapitre 1', niveau: 2, paragraphes: ['Un deux trois.'] },
+    { titre: 'Chapitre 2', niveau: 2, paragraphes: ['Quatre cinq.'] },
+    { titre: 'Seconde partie', paragraphes: ['Introduction de la partie.'] },
+    { titre: 'Chapitre 3', niveau: 2, paragraphes: ['Six sept.'] },
+    { titre: 'Notes', paragraphes: [] },
+  ]);
+  cas('partie sans texte gardée (même début que son 1er chapitre), titre vide isolé ignoré', t.chapitres, [
+    { titre: 'Première partie', indexDebut: 0 }, { titre: 'Chapitre 1', indexDebut: 0, niveau: 2 },
+    { titre: 'Chapitre 2', indexDebut: 3, niveau: 2 }, { titre: 'Seconde partie', indexDebut: 5 },
+    { titre: 'Chapitre 3', indexDebut: 9, niveau: 2 }]);
+  cas('chemin du chapitre : partie › chapitre', cheminChapitre(t, 4).map((c) => c.titre), ['Première partie', 'Chapitre 2']);
+  cas('chemin dans une partie avec texte', cheminChapitre(t, 6).map((c) => c.titre), ['Seconde partie']);
+  cas('titres montrés au début : partie puis chapitre', titresA(t, 0), ['Première partie', 'Chapitre 1']);
+  cas('sous-chapitre au milieu d’une partie : rappel de la partie', titresA(t, 9), ['Seconde partie', 'Chapitre 3']);
+  cas('pas de titre hors début de chapitre', titresA(t, 1), null);
+  const { m, affiches, avancer } = moteurSimule(t);
+  m.lire();
+  avancer(1600);
+  cas('moteur : une seule pause de 1,5 s avec les deux titres', affiches.slice(0, 2).map((a) => a[1]), ['[Chapitre 1]', 'Un']);
+  const titres = [];
+  m.sur('titre', (e) => titres.push(e.titres));
+  m.allerA(9);
+  m.lire();
+  avancer(20);
+  cas('moteur : titres complets émis (partie, chapitre)', titres[0], ['Seconde partie', 'Chapitre 3']);
+}
+{
+  const xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title></head><body>
+<h1 id="p1">Première partie</h1><h2 id="c1">Chapitre 1</h2><p>Texte un.</p>
+<h2 id="c2">Chapitre 2</h2><p>Texte deux.</p></body></html>`;
+  const doc = new DOMParser().parseFromString(xhtml, 'application/xhtml+xml');
+  const etat = { blocs: [], bloc: null };
+  extraireParagraphes(doc, etat, new Map([
+    ['p1', [{ titre: 'Première partie', niveau: 1 }]],
+    ['c1', [{ titre: 'Chapitre 1', niveau: 2 }]],
+    ['c2', [{ titre: 'Chapitre 2', niveau: 2 }]]]));
+  cas('ePub : partie et chapitres, intertitres non répétés', etat.blocs, [
+    { titre: 'Première partie', paragraphes: [] },
+    { titre: 'Chapitre 1', paragraphes: ['Texte un.'], niveau: 2 },
+    { titre: 'Chapitre 2', paragraphes: ['Texte deux.'], niveau: 2 }]);
+  const etat2 = { blocs: [], bloc: null };
+  extraireParagraphes(new DOMParser().parseFromString(xhtml, 'application/xhtml+xml'), etat2,
+    new Map([['', [{ titre: 'Première partie', niveau: 1 }, { titre: 'Chapitre 1', niveau: 2 }]]]));
+  cas('ePub : partie et 1er chapitre au même endroit (chapitre 2 absent de la table : reste dans le 1er)', etat2.blocs.map((b) => [b.titre, b.paragraphes.length]), [['Première partie', 0], ['Chapitre 1', 3]]);
+  const pages = [P(1, [L('Première partie', 100, { taille: 16, largeur: 150 })]),
+    P(2, [L('Chapitre 1', 100, { taille: 16, largeur: 120 }), L('Le texte commence sur une ligne pleine qui', 130),
+      L('continue encore sur toute la largeur de la page', 144), L('et se termine ici.', 158, { largeur: 140 })])];
+  cas('PDF : signets sur deux niveaux', construireTexte(nettoyerBlocs(blocsPdf(pages, [{ titre: 'Première partie', page: 1 }, { titre: 'Chapitre 1', page: 2, niveau: 2 }]))).chapitres,
+    [{ titre: 'Première partie', indexDebut: 0 }, { titre: 'Chapitre 1', indexDebut: 0, niveau: 2 }]);
+}
+
+// ---------------------------------------------------------------- Statistiques
+section('Statistiques');
+cas('tranches : 250, 374, 375, 499, 500, 749, 750, 874, 875, 1000', [250, 374, 375, 499, 500, 749, 750, 874, 875, 1000].map(indiceTranche), [0, 0, 1, 1, 2, 3, 4, 4, 5, 5]);
+cas('tranche d’une vitesse de montée non entière (374,6 → 375)', indiceTranche(374.6), 1);
+cas('jour local', jourLocal(new Date(2026, 0, 5, 23, 59)), '2026-01-05');
+cas('30 derniers jours (fin de mois, année bissextile)', [derniersJours(30, new Date(2028, 2, 1))[0], derniersJours(30, new Date(2028, 2, 1))[29]], ['2028-02-01', '2028-03-01']);
+{
+  const horloge = { t: 0 };
+  const c = new Collecteur({ maintenant: () => horloge.t, date: () => new Date(2026, 11, 17, 10) });
+  // 3 mots à 300 mots/min (200 ms), puis 1 mot à 600 (100 ms), puis pause au milieu d'un mot.
+  for (let k = 0; k < 3; k++) { c.mot({ livreId: 'a', titre: 'A', vitesse: 300, duree: 200 }); horloge.t += 200; }
+  c.mot({ livreId: 'a', titre: 'A', vitesse: 600, duree: 100 }); horloge.t += 100;
+  c.mot({ livreId: 'a', titre: 'A', vitesse: 600, duree: 100 }); horloge.t += 30;
+  c.arreter();
+  horloge.t += 5000;                          // pause : rien n'est compté
+  c.mot({ livreId: 'a', titre: 'A', vitesse: 1000, duree: 60 }); horloge.t += 10000;   // écran oublié
+  c.arreter();
+  const [e] = c.extraire();
+  cas('temps réel (pause exclue, plafond à 150 % + 50 ms)', e.ms, 600 + 100 + 30 + 140);
+  cas('mots lus (mot interrompu avant la moitié non compté)', e.mots, 5);
+  cas('mots par tranche (vitesse de chaque mot)', e.tranches.map((t) => t.mots), [3, 0, 1, 0, 0, 1]);
+  cas('temps par tranche', e.tranches.map((t) => t.ms), [600, 0, 130, 0, 0, 140]);
+  cas('clé jour|livre', e.cle, '2026-12-17|a');
+  cas('extraire vide les cumuls', c.extraire(), []);
+  const deux = cumuler(cumuler(null, e), e);
+  cas('cumul de deux mesures', [deux.ms, deux.mots, deux.tranches[0].mots], [1740, 10, 6]);
+  const r = (jour, livreId, ms, mots) => ({ ...cumuler(null, { ...e, jour, livreId, cle: `${jour}|${livreId}`, titre: livreId.toUpperCase(), ms: 0, mots: 0, tranches: e.tranches.map(() => ({ ms: 0, mots: 0 })) }), ms, mots });
+  const enregistrements = [r('2026-12-17', 'a', 60000, 300), r('2026-12-16', 'a', 60000, 250), r('2026-12-16', 'b', 120000, 600), r('2026-10-01', 'b', 60000, 200)];
+  const ag = agreger(enregistrements, { livres: new Map([['a', { titre: 'Livre A' }]]), aujourdhui: new Date(2026, 11, 17, 9) });
+  cas('total : temps, mots, vitesse réelle, jours', [ag.total.ms, ag.total.mots, ag.total.vitesse, ag.total.jours], [300000, 1350, 270, 3]);
+  cas('historique : 30 jours, le dernier = aujourd’hui', [ag.historique.length, ag.historique[29].jour, ag.historique[29].vitesse], [30, '2026-12-17', 300]);
+  cas('historique : jour à plusieurs livres', [ag.historique[28].ms, ag.historique[28].mots, ag.historique[28].vitesse], [180000, 850, 283]);
+  cas('par livre : titre actuel, livre supprimé conservé', ag.parLivre.map((l) => [l.titre, l.present, l.mots]), [['Livre A', true, 550], ['B', false, 800]]);
+  cas('fusion d’import : le plus long gagne', [fusionnerEnregistrement(r('2026-12-17', 'a', 1000, 5), r('2026-12-17', 'a', 2000, 9)).ms,
+    fusionnerEnregistrement(r('2026-12-17', 'a', 3000, 5), r('2026-12-17', 'a', 2000, 9)).ms], [2000, 3000]);
+}
+
+// ---------------------------------------------------------------- Sauvegarde
+section('Sauvegarde : export et import');
+{
+  const idA = 'a'.repeat(64), idB = 'b'.repeat(64), idC = 'c'.repeat(64);
+  const livreA = { id: idA, titre: 'A', auteur: 'X', format: 'epub', nomFichier: 'a.epub', taille: 10, nbMots: 100, dateAjout: 1, couverture: 'data:…' };
+  const marque = (livreId, index, maj) => ({ livreId, index, versionTokenizer: 1, nbMots: 100, contexte: ['un'], decalage: 0, maj });
+  const stat = (jour, livreId, ms) => ({ cle: `${jour}|${livreId}`, jour, livreId, titre: 't', ms, mots: ms / 100, tranches: [{ ms, mots: ms / 100 }, ...Array(5).fill({ ms: 0, mots: 0 })] });
+  const s = construireSauvegarde({
+    livres: [livreA], attendus: [{ id: idC, titre: 'C', nbMots: 50 }],
+    progression: [marque(idA, 10, 5)], stats: [stat('2026-12-01', idA, 1000)],
+    reglages: { vitesse: 450 }, version: '0.3.0', date: new Date(2026, 11, 17),
+  });
+  cas('export : en-tête', [s.application, s.format, s.version], ['pivot', 1, '0.3.0']);
+  cas('export : livres sans couverture ni fichier, livres à réimporter inclus', s.livres.map((l) => [l.id.slice(0, 1), l.titre, 'couverture' in l]), [['a', 'A', false], ['c', 'C', false]]);
+  cas('nom du fichier', nomFichierSauvegarde(new Date(2026, 11, 7)), 'pivot-sauvegarde-2026-12-07.json');
+  const relu = analyserSauvegarde(JSON.stringify({ ...s, livres: [...s.livres, { id: idB, titre: 'B' }], marquePages: [marque(idA, 50, 9), marque(idB, 7, 1)], stats: [stat('2026-12-01', idA, 3000), stat('2026-12-02', idB, 500)] }));
+  cas('import : relu et normalisé', [relu.livres.length, relu.marquePages.length, relu.stats.length, relu.reglages.vitesse], [3, 2, 2, 450]);
+  const plan = planifierImport(relu, { livres: [idA], progression: [marque(idA, 20, 7)], stats: [stat('2026-12-01', idA, 2000)] });
+  cas('import : livres présents / à réimporter (par empreinte)', [plan.presents.map((l) => l.titre), plan.aReimporter.map((l) => l.titre)], [['A'], ['C', 'B']]);
+  cas('import : le marque-page le plus récent gagne, celui d’un livre absent est gardé', plan.marquePages.map((m) => [m.livreId.slice(0, 1), m.index]), [['a', 50], ['b', 7]]);
+  cas('import : stats fusionnées sans doublon', plan.stats.map((e) => [e.cle.slice(0, 12), e.ms]), [['2026-12-01|a', 3000], ['2026-12-02|b', 500]]);
+  const encore = planifierImport(relu, { livres: [idA], progression: plan.marquePages, stats: plan.stats });
+  cas('réimporter la même sauvegarde ne change rien', [encore.marquePages.length, encore.stats.length], [0, 0]);
+  const erreur = (texte) => { try { analyserSauvegarde(texte); return 'accepté'; } catch (e) { return e instanceof ErreurSauvegarde ? 'refusé' : 'plantage'; } };
+  cas('refus : JSON illisible, autre application, version future', [erreur('{oups'), erreur('{"application":"autre"}'), erreur('{"application":"pivot","format":99}')], ['refusé', 'refusé', 'refusé']);
+  cas('données invalides ignorées (empreinte, index, jour)', (() => {
+    const r = analyserSauvegarde({ application: 'pivot', format: 1, livres: [{ id: 'x' }], marquePages: [{ livreId: idA, index: -1 }], stats: [{ jour: 'hier', livreId: idA }] });
+    return [r.livres.length, r.marquePages.length, r.stats.length];
+  })(), [0, 0, 0]);
+}
 
 // ---------------------------------------------------------------- Affichage
 const racine = document.getElementById('resultats');

@@ -54,15 +54,23 @@ async function signets(doc) {
     const plan = await doc.getOutline();
     if (!plan?.length) return [];
     // Un seul signet racine (souvent le titre du livre) : on prend ses enfants.
-    const niveau = plan.length === 1 && plan[0].items?.length ? plan[0].items : plan;
-    const chapitres = [];
-    for (const item of niveau) {
+    const racines = plan.length === 1 && plan[0].items?.length ? plan[0].items : plan;
+    const page = async (item) => {
       try {
         const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
-        if (!Array.isArray(dest)) continue;
-        const page = typeof dest[0] === 'number' ? dest[0] + 1 : (await doc.getPageIndex(dest[0])) + 1;
-        chapitres.push({ titre: (item.title ?? '').trim(), page });
-      } catch { /* signet sans destination valide : ignoré */ }
+        if (!Array.isArray(dest)) return null;
+        return typeof dest[0] === 'number' ? dest[0] + 1 : (await doc.getPageIndex(dest[0])) + 1;
+      } catch { return null; }      // signet sans destination valide : ignoré
+    };
+    // Deux niveaux : parties puis chapitres.
+    const chapitres = [];
+    for (const item of racines) {
+      const p = await page(item);
+      if (p) chapitres.push({ titre: (item.title ?? '').trim(), page: p });
+      for (const sous of item.items ?? []) {
+        const ps = await page(sous);
+        if (ps) chapitres.push({ titre: (sous.title ?? '').trim(), page: ps, niveau: 2 });
+      }
     }
     return chapitres.filter((c) => c.titre);
   } catch {

@@ -94,6 +94,8 @@ export async function importerFichier(fichier, { suivi = () => {}, signal } = {}
     dateAjout: Date.now(),
   };
   await db.ecrireTout([['livres', livre], ['textes', { id, blocs, ...texte }]]);
+  // Livre attendu (sauvegarde importée) : il est de retour, son marque-page et ses stats s'y rattachent.
+  await db.supprimer('attendus', id).catch(() => {});
   // Demander à nouveau un stockage persistant : Safari l'accorde plus volontiers après usage.
   navigator.storage?.persisted?.().then((oui) => { if (!oui) navigator.storage.persist?.(); }).catch(() => {});
   suivi({ etape: 'Terminé', valeur: 1 });
