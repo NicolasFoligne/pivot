@@ -28,15 +28,16 @@ export function toast(message) {
 }
 
 /** Feuille modale en bas de l'écran. Renvoie { fermer }. */
-export function feuille(titre, contenu, { auFermer } = {}) {
+export function feuille(titre, contenu, { auFermer, fixe = false } = {}) {
+  document.getElementById('toast')?.classList.remove('visible');   // ne pas masquer la feuille
   const fond = el('div', { class: 'feuille-fond' });
   const panneau = el('div', { class: 'feuille', role: 'dialog', 'aria-modal': 'true', 'aria-label': titre },
     el('div', { class: 'feuille-entete' },
       el('h2', {}, titre),
-      el('button', { class: 'bouton-icone', 'aria-label': 'Fermer', onclick: () => fermer() }, '✕')),
+      fixe ? null : el('button', { class: 'bouton-icone', 'aria-label': 'Fermer', onclick: () => fermer() }, '✕')),
     el('div', { class: 'feuille-corps' }, contenu));
   fond.append(panneau);
-  fond.addEventListener('click', (e) => { if (e.target === fond) fermer(); });
+  fond.addEventListener('click', (e) => { if (e.target === fond && !fixe) fermer(); });
   document.body.append(fond);
   requestAnimationFrame(() => fond.classList.add('ouverte'));
   let ferme = false;

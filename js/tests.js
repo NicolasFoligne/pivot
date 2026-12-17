@@ -1,6 +1,6 @@
 // Tests automatiques affichés par tests.html (vert = réussi, rouge = échec).
-// Couvre le tokenizer, la lettre pivot, et les règles du moteur (minutage, montée,
-// phrases, chapitres, marque-page).
+// Couvre le tokenizer, la lettre pivot, les règles du moteur (minutage, montée,
+// phrases, chapitres, marque-page) et l'import (nettoyage PDF, extraction ePub, DRM, empreinte).
 
 import { segmenter, VERSION_TOKENIZER } from './tokenizer.js';
 import { indexPivot, decouperMot } from './pivot.js';
@@ -8,6 +8,13 @@ import { construireTexte, ciblePhrasePrecedente, cibleSuivante, facteurDuree } f
 import { Moteur, vitesseMontee, bornerVitesse } from './moteur.js';
 import { creerMarquePage, repositionner } from './marque-page.js';
 import { DEMO } from './demo.js';
+import {
+  nettoyerParagraphe, nettoyerBlocs, joindreCesure, recollerCesures, filtrerPagesPdf, paragraphesPdf,
+  retirerAppelsDeNote, texteDeLigne, blocsPdf, caracteresPdf,
+} from './import/nettoyage.js';
+import { construireLignes } from './import/pdf.js';
+import { extraireParagraphes, resoudreChemin, estProtege } from './import/epub.js';
+import { empreinte, detecterFormat } from './import/importer.js';
 
 const F = '\u202F';   // espace fine insécable
 const I = '\u00A0';   // espace insécable
@@ -181,6 +188,151 @@ section('Marque-page');
   cas('version différente : repositionné par les mots voisins', repositionner(marque, decale), 123);
   cas('contexte introuvable : position proportionnelle', repositionner({ ...marque, contexte: ['zzz'] }, decale), Math.round(120 * 203 / 200));
 }
+
+// ---------------------------------------------------------------- Nettoyage (tous formats)
+section('Nettoyage du texte');
+cas('ligatures ﬁ ﬂ ﬀ', nettoyerParagraphe('La ﬁn du ﬂeuve, l’eﬀort'), 'La fin du fleuve, l’effort');
+cas('espaces multiples, tabulations, retours', nettoyerParagraphe('  un   deux\t\ttrois\n quatre '), 'un deux trois quatre');
+cas('césure conditionnelle (U+00AD)', nettoyerParagraphe('lec\u00ADture'), 'lecture');
+cas('caractères invisibles', nettoyerParagraphe('mot\u200Bmot\uFEFF'), 'motmot');
+cas('espace insécable conservée, espaces autour retirées', nettoyerParagraphe(`quoi \u00A0 ?`), `quoi${I}?`);
+cas('blocs vides retirés', nettoyerBlocs([{ titre: ' T ', paragraphes: [' a ', '  '] }, { titre: null, paragraphes: [''] }]), [{ titre: 'T', paragraphes: ['a'] }]);
+
+section('Nettoyage : mots coupés en fin de ligne');
+cas('« lec- » + « ture » → lecture', joindreCesure('une lec-', 'ture rapide'), 'une lecture rapide');
+cas('« peut- » + « être » : trait d’union gardé', joindreCesure('peut-', 'être'), 'peut-être');
+cas('« lui- » + « même »', joindreCesure('lui-', 'même'), 'lui-même');
+cas('« Jean- » + « Pierre » (majuscule)', joindreCesure('Jean-', 'Pierre'), 'Jean-Pierre');
+cas('« grand- » + « mère »', joindreCesure('sa grand-', 'mère'), 'sa grand-mère');
+cas('« va-t- » + « il »', joindreCesure('va-t-', 'il'), 'va-t-il');
+cas('pas de coupure : null', joindreCesure('fin.', 'Début'), null);
+cas('« lec- ture » au milieu d’une ligne', recollerCesures('la lec- ture du texte'), 'la lecture du texte');
+cas('« pré- et post- » inchangé', recollerCesures('pré- et postopératoire'), 'pré- et postopératoire');
+
+// Pages PDF synthétiques : corps 10 pt, interligne 14, marge gauche 72, ligne pleine jusqu'à 520.
+const seg = (texte, x, largeur, taille, y) => ({ texte, x, largeur, taille, y });
+const L = (texte, y, { x = 72, largeur = 448, taille = 10, segments } = {}) => ({
+  segments: segments ?? [seg(texte, x, largeur, taille, y)], y, taille, x, xFin: x + largeur,
+});
+const P = (numero, lignes) => ({ numero, hauteur: 800, largeur: 600, lignes });
+const pagesTest = [
+  P(1, [
+    L('Le Livre de test', 40, { taille: 9, largeur: 90 }),
+    L('Il était une fois une longue lec-', 100),
+    L('ture qui commençait ici.', 114, { largeur: 150 }),
+    L('Un deuxième paragraphe commence', 128, { x: 88, largeur: 432 }),
+    L('avec un retrait et continue sur la', 142),
+    L('page suivante sans', 156),
+    L('Figure 1 : Un schéma', 300, { taille: 9, largeur: 100 }),
+    L('d’une gare', 312, { taille: 9, largeur: 50 }),
+    L('1. Une note de bas de page.', 720, { taille: 8, largeur: 140 }),
+    L('1', 770, { taille: 9, largeur: 5, x: 300 }),
+  ]),
+  P(2, [
+    L('Le Livre de test', 40, { taille: 9, largeur: 90 }),
+    L('interruption, puis se termine.', 100, { largeur: 160 }),
+    L('', 130, { segments: [seg('Année', 72, 30, 10, 130), seg('Ventes', 200, 35, 10, 130), seg('Total', 350, 30, 10, 130)] }),
+    L('', 144, { segments: [seg('2024', 72, 25, 10, 144), seg('1 250', 200, 30, 10, 144), seg('3,5', 350, 20, 10, 144)] }),
+    L('— Bonjour, dit-elle.', 180, { largeur: 100 }),
+    L('— Bonsoir.', 194, { largeur: 60 }),
+    L('2', 770, { taille: 9, largeur: 5, x: 300 }),
+  ]),
+  P(3, [
+    L('Le Livre de test', 40, { taille: 9, largeur: 90 }),
+    L('Dernière page du livre.', 100, { largeur: 120 }),
+    L('- 3 -', 770, { taille: 9, largeur: 15, x: 295 }),
+  ]),
+];
+
+section('Nettoyage PDF');
+const filtrees = filtrerPagesPdf(pagesTest);
+const textes = (p) => p.lignes.map((l) => l.texte);
+cas('en-tête répété retiré (3 pages)', filtrees.every((p) => !textes(p).includes('Le Livre de test')), true);
+cas('numéros de page retirés (« 1 », « 2 », « - 3 - »)', filtrees.every((p) => !textes(p).some((t) => /^[-\s\d]+$/u.test(t))), true);
+cas('note de bas de page (petite police) retirée', textes(filtrees[0]).some((t) => t.includes('note de bas')), false);
+cas('légende « Figure 1 : … » et sa suite retirées', textes(filtrees[0]).some((t) => /Figure|gare/u.test(t)), false);
+cas('tableau retiré', textes(filtrees[1]).some((t) => /Année|Ventes|2024/u.test(t)), false);
+cas('paragraphes reconstitués (césure, retrait, pages, dialogues)', paragraphesPdf(filtrees).map((p) => p.texte), [
+  'Il était une fois une longue lecture qui commençait ici.',
+  'Un deuxième paragraphe commence avec un retrait et continue sur la page suivante sans interruption, puis se termine.',
+  '— Bonjour, dit-elle.',
+  '— Bonsoir.',
+  'Dernière page du livre.',
+]);
+{
+  const ligne = { segments: [seg('mot', 72, 15, 10, 100), seg('1', 87, 3, 6, 96), seg(' suivant', 90, 40, 10, 100)], y: 100, taille: 10, x: 72, xFin: 130 };
+  cas('appel de note en exposant retiré (« mot¹ suivant »)', texteDeLigne(retirerAppelsDeNote(ligne)), 'mot suivant');
+  const siecle = { segments: [seg('XIX', 72, 15, 10, 100), seg('e', 87, 3, 6, 96), seg(' siècle', 90, 40, 10, 100)], y: 100, taille: 10, x: 72, xFin: 130 };
+  cas('exposant lettre conservé (« XIXe siècle »)', texteDeLigne(retirerAppelsDeNote(siecle)), 'XIXe siècle');
+  cas('segments recollés sans espace s’ils se touchent', texteDeLigne({ segments: [seg('Bon', 72, 15, 10, 100), seg('jour', 87, 20, 10, 100)] }), 'Bonjour');
+}
+{
+  // Même livre, mais en-têtes écrits en FIN de flux et note de bas de page en DÉBUT de flux (fréquent).
+  const melangees = pagesTest.map((p) => {
+    const [entete, ...reste] = p.lignes;
+    const note = reste.find((l) => l.texte === '1. Une note de bas de page.' || l.segments[0].texte === '1. Une note de bas de page.');
+    return { ...p, lignes: [...(note ? [note] : []), ...reste.filter((l) => l !== note), entete] };
+  });
+  cas('en-tête en fin de flux et note en début de flux : même résultat', paragraphesPdf(filtrerPagesPdf(melangees)).map((p) => p.texte),
+    paragraphesPdf(filtrees).map((p) => p.texte));
+}
+cas('titre du chapitre non répété dans le texte', blocsPdf([P(1, [L('Chapitre 1', 100, { taille: 16, largeur: 120 }), L('Le texte commence.', 130, { largeur: 140 })])], [{ titre: 'Chapitre 1', page: 1 }]),
+  [{ titre: 'Chapitre 1', paragraphes: ['Le texte commence.'] }]);
+cas('signets → chapitres', blocsPdf(pagesTest, [{ titre: 'Chapitre 2', page: 2 }]).map((b) => [b.titre, b.paragraphes.length]), [[null, 2], ['Chapitre 2', 3]]);
+{
+  const longues = Array.from({ length: 25 }, (_, i) => P(i + 1, [L('Une ligne pleine qui va jusqu’au bout', 386), L(`et la fin de la page ${i + 1}.`, 400, { largeur: 120 })]));
+  const blocs = blocsPdf(longues);
+  cas('sans signets : repères toutes les 10 pages', blocs.map((b) => b.titre), ['Pages 1 à 10', 'Pages 11 à 20', 'Pages 21 à 25']);
+  cas('… sans pause de titre (navigation)', blocs.every((b) => b.navigation), true);
+  cas('… et pas de titre affiché par le moteur', construireTexte(blocs).chapitres.every((c) => c.navigation), true);
+}
+cas('PDF scanné : aucun caractère', caracteresPdf([P(1, []), P(2, [])]), 0);
+cas('lignes pdf.js regroupées', construireLignes([
+  { str: 'Bonjour', transform: [10, 0, 0, 10, 72, 700], width: 35, hasEOL: false },
+  { str: ' le', transform: [10, 0, 0, 10, 107, 700], width: 12, hasEOL: true },
+  { str: 'monde', transform: [10, 0, 0, 10, 72, 686], width: 28, hasEOL: false },
+], 800).map((l) => [texteDeLigne(l), l.y]), [['Bonjour le', 100], ['monde', 114]]);
+
+// ---------------------------------------------------------------- ePub
+section('Extraction ePub');
+{
+  const xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>x</title></head><body>
+<h1 id="c1">Chapitre premier</h1>
+<p>Il était<sup><a epub:type="noteref" href="#n1">1</a></sup> une fois.</p>
+<p>Deuxième<a href="#n2">[2]</a> paragraphe<br/>avec saut.</p>
+<table><tr><td>Cellule de tableau</td></tr></table>
+<figure><img src="a.png" alt="image"/><figcaption>Légende de la figure</figcaption></figure>
+<h2 id="c2">Section deux</h2>
+<p>Texte de la section.</p>
+<aside epub:type="footnote" id="n1"><p>1. Une note.</p></aside>
+<div class="footnote" id="n2">2. Autre note.</div>
+<p>Le XIX<sup>e</sup> siècle.</p>
+</body></html>`;
+  const doc = new DOMParser().parseFromString(xhtml, 'application/xhtml+xml');
+  const etat = { blocs: [], bloc: null };
+  extraireParagraphes(doc, etat, new Map([['c1', 'Chapitre premier'], ['c2', 'Section deux']]));
+  cas('chapitres, notes, tableau, légende, intertitres répétés', etat.blocs, [
+    { titre: 'Chapitre premier', paragraphes: ['Il était une fois.', 'Deuxième paragraphe avec saut.'] },
+    { titre: 'Section deux', paragraphes: ['Texte de la section.', 'Le XIXe siècle.'] },
+  ]);
+}
+cas('chemin relatif encodé', resoudreChemin('OEBPS/content.opf', 'Text/ch%201.xhtml#x'), 'OEBPS/Text/ch 1.xhtml');
+cas('chemin avec ..', resoudreChemin('OEBPS/Text/nav.xhtml', '../Text/c.xhtml'), 'OEBPS/Text/c.xhtml');
+const chiffrement = (algo, uri) => `<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="${algo}"/><enc:CipherData><enc:CipherReference URI="${uri}"/></enc:CipherData></enc:EncryptedData></encryption>`;
+cas('DRM : rights.xml (Adobe)', estProtege(['META-INF/rights.xml', 'OEBPS/c.xhtml'], null), true);
+cas('DRM : licence LCP', estProtege(['META-INF/license.lcpl'], null), true);
+cas('DRM : texte chiffré (AES)', estProtege(['META-INF/encryption.xml'], chiffrement('http://www.w3.org/2001/04/xmlenc#aes128-cbc', 'OEBPS/c.xhtml')), true);
+cas('pas de DRM : police offusquée', estProtege(['META-INF/encryption.xml'], chiffrement('http://www.idpf.org/2008/embedding', 'OEBPS/Fonts/a.otf')), false);
+cas('pas de DRM : rien', estProtege(['mimetype', 'OEBPS/c.xhtml'], null), false);
+
+section('Identification et format');
+const octetsDe = (s) => new Uint8Array([...s].map((c) => c.charCodeAt(0)));
+cas('SHA-256 de « abc »', await empreinte(octetsDe('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+cas('format : signature %PDF', detecterFormat('livre.pdf', octetsDe('%PDF-1.7\n')), 'pdf');
+cas('format : signature ZIP → ePub', detecterFormat('livre.epub', octetsDe('PK\u0003\u0004xx')), 'epub');
+cas('format : .pdf qui n’en est pas un → corrompu', detecterFormat('livre.pdf', octetsDe('bonjour')), 'corrompu');
+cas('format : autre fichier → non pris en charge', detecterFormat('notes.txt', octetsDe('bonjour')), 'inconnu');
 
 // ---------------------------------------------------------------- Affichage
 const racine = document.getElementById('resultats');

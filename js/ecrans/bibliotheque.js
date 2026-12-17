@@ -1,26 +1,93 @@
-// Écran Bibliothèque : liste des livres, import, texte de démonstration.
+// Écran Bibliothèque : liste des livres, import ePub / PDF, texte de démonstration.
 
 import { el, toast, feuille, confirmer } from '../ui.js';
 import { listerLivres, ajouterDemo, supprimerLivre } from '../livres.js';
+import { importerFichier } from '../import/importer.js';
+import { MESSAGES } from '../import/erreurs.js';
 import { DEMO } from '../demo.js';
+
+const FORMATS = { epub: 'ePub', pdf: 'PDF', demo: 'Démo' };
 
 export function creerEcranBibliotheque({ ouvrirLivre, livreSupprime }) {
   const liste = el('div', { class: 'liste-livres' });
+  const selecteur = el('input', {
+    type: 'file', accept: '.epub,.pdf,application/epub+zip,application/pdf', multiple: true, hidden: true,
+    onchange: () => { const fichiers = [...selecteur.files]; selecteur.value = ''; importerTous(fichiers); },
+  });
   const racine = el('section', { class: 'ecran ecran-defilant', id: 'ecran-bibliotheque', hidden: true },
     el('header', { class: 'entete-ecran' },
       el('h1', {}, 'Bibliothèque'),
-      el('button', { class: 'bouton bouton-principal', onclick: importer }, 'Importer')),
-    liste);
-
-  function importer() {
-    toast("L'import des livres ePub et PDF arrive dans la prochaine version.");
-  }
+      el('button', { class: 'bouton bouton-principal', id: 'bouton-importer', onclick: () => selecteur.click() }, 'Importer')),
+    liste, selecteur);
 
   async function essayerDemo() {
     await ajouterDemo();
     ouvrirLivre(DEMO.id);
   }
 
+  // ----- Import -----
+  async function importerTous(fichiers) {
+    for (const fichier of fichiers) {
+      const livre = await importerUn(fichier);
+      if (livre === 'arret') break;
+    }
+    afficher();
+  }
+
+  function importerUn(fichier) {
+    return new Promise((resoudre) => {
+      const controleur = new AbortController();
+      const etape = el('div', { class: 'import-etape' }, 'Préparation…');
+      const barre = el('div', { class: 'progression-remplie' });
+      const pourcentage = el('span', { class: 'import-pourcentage' }, '0 %');
+      const f = feuille('Import en cours', [
+        el('p', { class: 'import-fichier' }, fichier.name),
+        el('div', { class: 'progression-barre import-barre', role: 'progressbar', 'aria-label': 'Progression de l’import' }, barre),
+        el('div', { class: 'import-ligne' }, etape, pourcentage),
+        el('button', { class: 'bouton bouton-large', onclick: () => controleur.abort() }, 'Annuler'),
+      ], { fixe: true });
+
+      const suivi = ({ etape: texte, valeur }) => {
+        etape.textContent = texte;
+        const p = Math.round(valeur * 100);
+        barre.style.width = `${p}%`;
+        pourcentage.textContent = `${p} %`;
+      };
+
+      importerFichier(fichier, { suivi, signal: controleur.signal })
+        .then((livre) => {
+          f.fermer();
+          toast(`« ${livre.titre} » a été ajouté à la bibliothèque.`);
+          resoudre(livre);
+        })
+        .catch((e) => {
+          f.fermer();
+          if (e?.code === 'annule') { toast('Import annulé.'); resoudre('arret'); return; }
+          if (e?.code !== 'interne' && e?.code) console.info('Import refusé :', e.code);
+          else console.warn('Import échoué', e?.detail ?? e?.cause ?? e);
+          montrerErreur(fichier, e).then(() => resoudre(null));
+        });
+    });
+  }
+
+  function montrerErreur(fichier, erreur) {
+    return new Promise((resoudre) => {
+      const code = erreur?.code ?? 'interne';
+      const message = MESSAGES[code] ?? MESSAGES.interne;
+      const contenu = [
+        el('p', { class: 'import-fichier' }, fichier.name),
+        el('p', { class: 'import-erreur', dataset: { code } },
+          code === 'doublon' ? `« ${erreur.livre.titre} » est déjà dans la bibliothèque : ce fichier a déjà été importé.` : message.texte),
+      ];
+      if (code === 'doublon') {
+        contenu.push(el('button', { class: 'bouton bouton-principal bouton-large', onclick: () => { f.fermer(); ouvrirLivre(erreur.livre.id); } }, 'Ouvrir ce livre'));
+      }
+      contenu.push(el('button', { class: 'bouton bouton-large', onclick: () => f.fermer() }, 'OK'));
+      const f = feuille(message.titre, contenu, { auFermer: resoudre });
+    });
+  }
+
+  // ----- Liste -----
   function etatVide() {
     return el('div', { class: 'etat-vide' },
       el('div', { class: 'etat-vide-illustration', 'aria-hidden': 'true' },
@@ -29,19 +96,19 @@ export function creerEcranBibliotheque({ ouvrirLivre, livreSupprime }) {
       el('p', {}, "Pivot affiche les mots d'un livre un par un, au centre de l'écran. Votre œil ne bouge plus : seuls les mots changent, et vous lisez plus vite."),
       el('p', {}, "Importez un livre ePub ou PDF depuis l'app Fichiers, ou commencez par le texte de démonstration."),
       el('button', { class: 'bouton bouton-principal bouton-large', onclick: essayerDemo }, 'Essayer le texte de démonstration'),
-      el('button', { class: 'bouton bouton-large', onclick: importer }, 'Importer un livre'));
+      el('button', { class: 'bouton bouton-large', onclick: () => selecteur.click() }, 'Importer un livre'));
   }
 
   function carte(livre) {
     const couverture = livre.couverture
       ? el('img', { class: 'couverture', src: livre.couverture, alt: '' })
       : el('div', { class: 'couverture couverture-vide', 'aria-hidden': 'true' }, (livre.titre || '?').trim()[0]);
-    return el('div', { class: 'carte-livre' },
+    return el('div', { class: 'carte-livre', dataset: { id: livre.id } },
       el('button', { class: 'carte-livre-principal', onclick: () => ouvrirLivre(livre.id) },
         couverture,
         el('div', { class: 'carte-livre-infos' },
           el('div', { class: 'carte-livre-titre' }, livre.titre),
-          livre.auteur ? el('div', { class: 'carte-livre-auteur' }, livre.auteur) : null,
+          el('div', { class: 'carte-livre-auteur' }, [livre.auteur, FORMATS[livre.format]].filter(Boolean).join(' · ')),
           el('div', { class: 'carte-livre-progression' },
             el('div', { class: 'progression-barre' }, el('div', { class: 'progression-remplie', style: `width:${livre.pourcentage}%` })),
             el('span', {}, `${livre.pourcentage} % lu`)))),
@@ -49,7 +116,9 @@ export function creerEcranBibliotheque({ ouvrirLivre, livreSupprime }) {
   }
 
   function options(livre) {
+    const nbMots = livre.nbMots ? `${livre.nbMots.toLocaleString('fr-FR')} mots` : '';
     const f = feuille(livre.titre, [
+      nbMots ? el('p', { class: 'reglage-aide' }, [FORMATS[livre.format], nbMots].filter(Boolean).join(' · ')) : null,
       el('button', { class: 'bouton bouton-large', onclick: () => { f.fermer(); ouvrirLivre(livre.id); } }, 'Lire'),
       el('button', {
         class: 'bouton bouton-large bouton-danger',

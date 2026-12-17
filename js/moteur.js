@@ -135,7 +135,7 @@ export class Moteur {
 
     // Début de chapitre : titre affiché 1,5 s.
     const chapitre = this.texte.chapitres.find((c) => c.indexDebut === this.index);
-    if (chapitre && this.titreMontre !== this.index) {
+    if (chapitre && !chapitre.navigation && this.titreMontre !== this.index) {
       this.titreMontre = this.index;
       this.aAfficher = true;
       this._programmer(maintenant, PAUSE_CHAPITRE_MS);

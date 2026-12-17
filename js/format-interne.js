@@ -1,7 +1,8 @@
 // Format interne commun à tous les formats de livre (module pur).
 //
 // Les analyseurs (ePub, PDF, et plus tard .docx, .txt) produisent des « blocs » :
-//   [{ titre: 'Chapitre 1' | null, paragraphes: ['…', '…'] }, …]
+//   [{ titre: 'Chapitre 1' | null, paragraphes: ['…', '…'], navigation?: true }, …]
+// navigation : simple repère (ex. « Pages 11 à 20 » d'un PDF sans signets), sans pause de titre.
 // construireTexte() les transforme en :
 //   { mots: string[], phrases: number[], chapitres: [{ titre, indexDebut }], versionTokenizer }
 // Le moteur RSVP et l'interface ne connaissent QUE ce format.
@@ -21,7 +22,7 @@ export function construireTexte(blocs) {
       const morceaux = segmenter(paragraphe);
       if (!morceaux.length) continue;
       if (bloc.titre && !titreEnregistre) {
-        chapitres.push({ titre: bloc.titre.trim(), indexDebut: debutBloc });
+        chapitres.push({ titre: bloc.titre.trim(), indexDebut: debutBloc, ...(bloc.navigation ? { navigation: true } : {}) });
         titreEnregistre = true;
       }
       // Début de paragraphe = début de phrase.

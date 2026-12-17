@@ -6,7 +6,7 @@
 PWA de lecture rapide RSVP, interface en français, utilisée sur iPhone (Safari, écran d'accueil).
 HTML/CSS/JS natifs (modules ES), sans framework ni build, servie par GitHub Pages sous `/pivot/` :
 **uniquement des chemins relatifs**. 100 % locale (IndexedDB + localStorage), hors ligne via le service worker.
-Bibliothèques tierces copiées dans `lib/` avec leur licence (JSZip + DOMParser pour l'ePub — pas epub.js —, pdf.js).
+Bibliothèques tierces copiées dans `lib/` avec leur licence (JSZip + DOMParser pour l'ePub — pas epub.js —, pdf.js) : voir `lib/LISEZMOI.md`.
 Dépôt public : jamais de livre de test (.epub, .pdf) ni de donnée personnelle.
 
 ## Méthode
@@ -62,9 +62,49 @@ Dépôt public : jamais de livre de test (.epub, .pdf) ni de donnée personnelle
 - Zone de lecture : `touch-action: none`, `overscroll-behavior: none`, zones sûres (`env(safe-area-inset-*)`),
   barre d'onglets et contrôles masqués pendant la lecture, réaffichés à la pause.
 
+## Import des livres (phase 2, v0.2.0)
+
+- **Répartition des tâches** : `DOMParser` (imposé pour l'ePub) et `document` (requis par pdf.js 6) n'existent pas
+  dans un Web Worker. Donc : ePub décompressé (JSZip) et analysé (DOMParser) dans la page, fichier par fichier en rendant
+  la main ; PDF analysé par pdf.js **dans son propre Web Worker** (`lib/pdfjs/pdf.worker.min.js`), la page ne fait que
+  regrouper les morceaux de texte en lignes ; puis **nettoyage et découpage dans le worker de Pivot**
+  (`js/import/travailleur.js`). Mesuré : ePub de 180 000 mots en 0,3 s, aucun blocage de l'interface > 5 ms.
+- **pdf.js** : version *legacy* (polyfills pour Safari, ex. `Map.getOrInsertComputed`), fichiers renommés en `.js`
+  (type MIME garanti sur GitHub Pages). Options : `isEvalSupported: false`, `useWasm: false`, `disableFontFace: true`.
+  Fermeture par `loadingTask.destroy()` (`doc.destroy` n'existe plus en v6). Pas de cmaps ni de polices standard
+  (inutiles pour le texte des PDF courants) : à ajouter si un PDF donne du texte illisible.
+- **Identifiant** : SHA-256 du fichier (hex) ; un fichier déjà présent est refusé (« Déjà dans la bibliothèque », bouton Ouvrir).
+  Format détecté par signature (`%PDF-`, `PK\3\4`), puis extension.
+- **Erreurs** (`js/import/erreurs.js`) : `pdf-scanne` (moins de 15 caractères par page en moyenne, minimum 40), `drm`
+  (rights.xml, sinf.xml, license.lcpl, ou encryption.xml qui chiffre autre chose que des polices offusquées),
+  `mot-de-passe`, `corrompu`, `format`, `vide`, `annule`, `doublon`, `interne`. Affichées dans une feuille.
+- **ePub** : métadonnées `dc:title` / `dc:creator` ; couverture (`cover-image`, `<meta name="cover">`, image nommée
+  cover) réduite en JPEG 160 px (data URL dans `livres`) ; chapitres = table des matières EPUB 3 (nav) ou NCX, niveau
+  principal (ses enfants s'il n'y a qu'une entrée racine), ancres comprises ; sans table : un chapitre par fichier titré
+  par son premier h1–h3. Spine `linear="no"` ignoré. Ignorés : notes (`epub:type` note/footnote/endnote/noteref, rôles
+  `doc-*`, classes footnote/endnote), appels de note (`<sup><a>1</a></sup>`, `[1]`), tableaux, légendes, images, nav.
+  Un intertitre identique au titre du chapitre qui commence n'est pas répété.
+- **PDF** (`js/import/nettoyage.js`) : lignes = éléments pdf.js dans l'ordre du flux (suit les colonnes), regroupés par
+  ligne de base. En-têtes / pieds : parmi les 2 lignes les plus hautes ou les plus basses **par position** (souvent
+  écrites en fin de flux), dans les 15 % du haut ou du bas, répétées sur ≥ 30 % des pages, ou numéros de page.
+  Notes : lignes les plus basses en police ≤ 85 % du corps, à partir d'un appel (« 1. », « * »). Appels en exposant
+  (petits chiffres surélevés) retirés. Légendes « Figure / Tableau / Illustration… n : » et leur suite en petite police.
+  Tableaux : ≥ 2 lignes consécutives d'au moins 3 cellules. Paragraphes : grand interligne, retrait, tiret de dialogue,
+  ligne précédente courte (par rapport au 90e centile des fins de ligne du document) finie par une ponctuation, changement
+  de taille. Césures : « lec- » + « ture » recollés, trait d'union gardé si majuscule, second élément courant (être,
+  même, ci, là, il…) ou premier élément courant (grand, arrière, porte…). Chapitres = signets (niveau principal) ;
+  sans signets et plus de 10 pages : repères « Pages 1 à 10 »… marqués `navigation` (pas de pause de titre).
+  Couverture = miniature de la page 1.
+- **Stockage** : `textes` garde les blocs nettoyés (redécoupage sans le fichier si le tokenizer change) ; le fichier
+  d'origine n'est pas conservé. `persist()` redemandé après chaque import si le stockage n'est pas encore persistant.
+- **Mise à jour** : la page ne se recharge sur `controllerchange` que si l'utilisateur a touché « Mettre à jour »
+  (à la première visite, `clients.claim()` provoquait un rechargement inattendu).
+- Tests : `tests.html` (nettoyage PDF, extraction ePub, DRM, SHA-256, format) ; `outils/verifier.cjs` importe de vrais
+  fichiers fabriqués par `outils/livres-essai.cjs` dans un dossier temporaire.
+
 ## État des phases
 
 - **Phase 1** (v0.1.0) : architecture, format interne, écrans et navigation, moteur, découpage, vitesse et montée,
   commandes et gestes, Réglages, tests.html, service worker, manifest, icônes ; texte de démonstration.
-- Phase 2 : import ePub/PDF dans un Web Worker, nettoyage, SHA-256, bibliothèque, marque-page.
+- **Phase 2** (v0.2.0) : import ePub/PDF, nettoyage, SHA-256, bibliothèque (couverture, auteur, % lu, suppression), marque-page, erreurs claires.
 - Phase 3 : chapitres (TOC ePub, signets PDF), statistiques (tranches de vitesse), export/import, hors ligne complet.

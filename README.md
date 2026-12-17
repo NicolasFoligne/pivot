@@ -17,7 +17,13 @@ Application web progressive (PWA) de lecture rapide **mot à mot** (méthode RSV
 - Réglages : police (Serif, Sans serif, Monospace, OpenDyslexic), taille, thème automatique/clair/sombre, repères,
   couleur du pivot, aperçu en direct.
 - Écran gardé allumé pendant la lecture, mises à jour signalées par une bannière.
-- Phase 2 : import ePub et PDF. Phase 3 : statistiques, sauvegarde.
+- Import de livres **ePub** et **PDF** depuis l'app Fichiers, avec barre de progression : texte nettoyé
+  (en-têtes, pieds de page, numéros de page, notes de bas de page, légendes, tableaux, mots coupés, ligatures),
+  chapitres tirés de la table des matières (ePub) ou des signets (PDF), couverture.
+- Chaque livre est identifié par l'empreinte SHA-256 du fichier : pas de double import.
+- Marque-page automatique au mot près, conservé même si les règles de découpage évoluent.
+- Messages clairs pour un PDF scanné, un ePub protégé par DRM, un PDF à mot de passe ou un fichier endommagé.
+- Phase 3 : statistiques, sauvegarde.
 
 ## Structure
 
@@ -26,7 +32,7 @@ index.html          application (une seule page)
 tests.html          tests automatiques du découpage et de la lettre pivot (vert / rouge)
 manifest.json       manifest PWA        sw.js       service worker (cache versionné)
 css/app.css         styles              fonts/      Inter, OpenDyslexic (licence SIL OFL)
-icons/              icônes (source : icone.svg)    lib/   bibliothèques tierces (phase 2)
+icons/              icônes (source : icone.svg)    lib/   JSZip, pdf.js (avec leurs licences)
 js/
   tokenizer.js      découpage en mots (règles françaises, VERSION_TOKENIZER)
   pivot.js          calcul de la lettre pivot
@@ -37,9 +43,17 @@ js/
   reglages.js       réglages (localStorage)            db.js       IndexedDB versionnée
   livres.js         bibliothèque                       demo.js     texte de démonstration
   eveil.js          écran allumé                       miseajour.js bannière de mise à jour
+  import/           import des livres :
+    importer.js       format, empreinte SHA-256, enchaînement des étapes, enregistrement
+    epub.js           JSZip + DOMParser (métadonnées, couverture, table des matières, XHTML)
+    pdf.js            pdf.js : lignes positionnées de chaque page, signets, miniature
+    nettoyage.js      nettoyage du texte (tous formats, et heuristiques PDF)
+    travailleur.js    Web Worker : nettoyage et découpage
+    erreurs.js        codes et messages d'erreur
   ecrans/           bibliothèque, lecture, statistiques, réglages
 outils/
-  verifier.cjs      contrôles + parcours complet dans Chromium (Playwright)
+  verifier.cjs      contrôles + parcours complet dans Chromium (Playwright), imports compris
+  livres-essai.cjs  fabrique des livres d'essai dans un dossier temporaire (jamais dans le dépôt)
   generer-icones.cjs  PNG à partir de icons/icone.svg
 ```
 
