@@ -1,6 +1,7 @@
 // Fabrique des livres d'essai dans un dossier TEMPORAIRE (jamais dans le dépôt, qui est public) :
 // ePub correct, ePub protégé par DRM, ePub corrompu, PDF texte (en-têtes, pieds de page, signets,
-// mot coupé), PDF scanné (une image sans texte), PDF corrompu.
+// mot coupé), PDF scanné (une image sans texte), PDF corrompu ; ePub et PDF en parties et chapitres
+// (table des matières et signets sur deux niveaux).
 // Utilisé par outils/verifier.cjs.
 
 const fs = require('fs');
@@ -62,6 +63,54 @@ async function epub({ drm = false } = {}) {
   return zip.generateAsync({ type: 'nodebuffer', mimeType: 'application/epub+zip' });
 }
 
+/** ePub en parties : nav sur deux niveaux ; la 1re partie n'a pas de texte propre, la 2de a une introduction. */
+async function epubParties() {
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  zip.file('META-INF/container.xml', `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`);
+  const fichiers = ['p1', 'c1', 'c2', 'p2', 'c3'];
+  zip.file('content.opf', `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">essai-parties</dc:identifier><dc:title>Le Livre en parties</dc:title>
+    <dc:creator>Ada Testeur</dc:creator><dc:language>fr</dc:language>
+  </metadata>
+  <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    ${fichiers.map((f) => `<item id="${f}" href="${f}.xhtml" media-type="application/xhtml+xml"/>`).join('')}</manifest>
+  <spine>${fichiers.map((f) => `<itemref idref="${f}"/>`).join('')}</spine>
+</package>`);
+  zip.file('nav.xhtml', xhtml('Table', `<nav epub:type="toc"><ol>
+    <li><a href="p1.xhtml">Première partie</a><ol><li><a href="c1.xhtml">Chapitre 1</a></li><li><a href="c2.xhtml">Chapitre 2</a></li></ol></li>
+    <li><a href="p2.xhtml">Seconde partie</a><ol><li><a href="c3.xhtml">Chapitre 3</a></li></ol></li></ol></nav>`));
+  const longue = 'Les mots passent un à un devant les yeux du lecteur, qui ne bouge plus le regard. ';
+  zip.file('p1.xhtml', xhtml('Première partie', '<h1>Première partie</h1>'));
+  zip.file('c1.xhtml', xhtml('Chapitre 1', `<h2>Chapitre 1</h2><p>Début du premier chapitre. ${longue.repeat(30)}</p>`));
+  zip.file('c2.xhtml', xhtml('Chapitre 2', `<h2>Chapitre 2</h2><p>Début du deuxième chapitre. ${longue.repeat(5)}</p>`));
+  zip.file('p2.xhtml', xhtml('Seconde partie', '<h1>Seconde partie</h1><p>Introduction de la seconde partie.</p>'));
+  zip.file('c3.xhtml', xhtml('Chapitre 3', `<h2>Chapitre 3</h2><p>Début du troisième chapitre. ${longue.repeat(5)}</p>`));
+  return zip.generateAsync({ type: 'nodebuffer', mimeType: 'application/epub+zip' });
+}
+
+/** PDF en parties : signets sur deux niveaux (titres h1 et h2), une page par partie. */
+async function pdfParties(navigateur) {
+  const page = await navigateur.newPage();
+  await page.setContent(`<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>Le PDF en parties</title>
+    <style>body{font:14px/1.5 serif;margin:0} p{text-align:justify;margin:0 0 6px} h1{font-size:28px;break-before:page}
+    h1:first-of-type{break-before:auto} h2{font-size:20px;break-before:page}</style></head><body>
+    <h1>Première partie</h1>
+    <h2>Chapitre 1</h2>${Array.from({ length: 4 }, (_, i) => paragraphe(i + 1)).join('')}
+    <h2>Chapitre 2</h2>${Array.from({ length: 4 }, (_, i) => paragraphe(i + 5)).join('')}
+    <h1>Seconde partie</h1>
+    <h2>Chapitre 3</h2>${Array.from({ length: 4 }, (_, i) => paragraphe(i + 9)).join('')}
+    <p>Fin des parties.</p></body></html>`);
+  const pdf = await page.pdf({ format: 'A5', outline: true, tagged: true, margin: { top: '50px', bottom: '50px', left: '50px', right: '50px' } });
+  await page.close();
+  return pdf;
+}
+
 const paragraphe = (n) => `<p>Paragraphe ${n} du chapitre. ${'Les mots défilent un par un, au centre de l’écran, et l’œil reste immobile pendant que la lecture avance. '.repeat(4)}</p>`;
 
 async function pdfTexte(navigateur) {
@@ -104,6 +153,8 @@ async function fabriquerLivres(navigateur, dossier) {
     pdfScanne: ['scanne.pdf', await pdfScanne(navigateur)],
     pdfCorrompu: ['abime.pdf', Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(3000, 65)])],
     texte: ['notes.txt', Buffer.from('Un simple fichier texte.')],
+    epubParties: ['parties.epub', await epubParties()],
+    pdfParties: ['parties.pdf', await pdfParties(navigateur)],
   };
   const chemins = {};
   for (const [cle, [nom, contenu]] of Object.entries(fichiers)) {

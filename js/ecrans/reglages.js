@@ -1,12 +1,107 @@
 // Écran Réglages : vitesse, affichage (avec aperçu en direct), aide, version.
 
-import { el, toast } from '../ui.js';
+import { el, toast, feuille } from '../ui.js';
 import { AfficheurMot } from '../affichage.js';
 import { VITESSE_MIN, VITESSE_MAX, PAS_VITESSE } from '../moteur.js';
 import {
-  lireReglages, modifierReglages, surReglages, POLICES, COULEURS_PIVOT, TAILLE_MIN, TAILLE_MAX,
+  lireReglages, modifierReglages, surReglages, POLICES, COULEURS_PIVOT, TAILLE_MIN, TAILLE_MAX, DEFAUTS,
 } from '../reglages.js';
 import { VERSION } from '../version.js';
+import { exporterDonnees, preparerImport, appliquerImport } from '../livres.js';
+import { analyserSauvegarde, nomFichierSauvegarde, ErreurSauvegarde } from '../sauvegarde.js';
+
+const pluriel = (n, mot, motPluriel = `${mot}s`) => `${n.toLocaleString('fr-FR')} ${n > 1 ? motPluriel : mot}`;
+
+// ----- Sauvegarde -----
+
+async function exporter() {
+  let donnees;
+  try {
+    donnees = await exporterDonnees({ reglages: lireReglages(), version: VERSION });
+  } catch (e) {
+    console.warn(e);
+    toast('Export impossible.');
+    return;
+  }
+  const nom = nomFichierSauvegarde();
+  const texte = JSON.stringify(donnees, null, 1);
+  const fichier = new File([texte], nom, { type: 'application/json' });
+  const url = URL.createObjectURL(fichier);
+  const jours = new Set(donnees.stats.map((e) => e.jour)).size;
+  // Le partage (iPhone : « Enregistrer dans Fichiers », AirDrop…) doit partir d'un toucher :
+  // le fichier est préparé d'abord, puis proposé dans une feuille.
+  const partage = navigator.canShare?.({ files: [fichier] });
+  const f = feuille('Sauvegarde prête', [
+    el('p', {}, `${pluriel(donnees.livres.length, 'livre')}, ${pluriel(donnees.marquePages.length, 'marque-page')}, `
+      + `statistiques de ${pluriel(jours, 'jour')} et vos réglages. Les fichiers des livres ne sont pas inclus.`),
+    el('p', { class: 'reglage-aide' }, `${nom} · ${Math.max(1, Math.round(fichier.size / 1024)).toLocaleString('fr-FR')} Ko`),
+    partage ? el('button', {
+      class: 'bouton bouton-principal bouton-large',
+      onclick: async () => {
+        try { await navigator.share({ files: [fichier], title: 'Sauvegarde Pivot' }); f.fermer(); toast('Sauvegarde exportée.'); }
+        catch (e) { if (e?.name !== 'AbortError') toast('Partage impossible : utilisez « Télécharger ».'); }
+      },
+    }, 'Enregistrer ou partager…') : null,
+    el('a', { class: `bouton bouton-large${partage ? '' : ' bouton-principal'}`, href: url, download: nom, id: 'lien-sauvegarde', onclick: () => setTimeout(() => toast('Sauvegarde téléchargée.'), 300) }, 'Télécharger le fichier'),
+  ], { auFermer: () => setTimeout(() => URL.revokeObjectURL(url), 60000) });
+}
+
+function erreurImport(message) {
+  const f = feuille('Import impossible', [
+    el('p', { class: 'import-erreur', dataset: { code: 'sauvegarde' } }, message),
+    el('button', { class: 'bouton bouton-large', onclick: () => f.fermer() }, 'OK'),
+  ]);
+}
+
+async function importer(fichier) {
+  let sauvegarde, plan;
+  try {
+    sauvegarde = analyserSauvegarde(await fichier.text());
+    plan = await preparerImport(sauvegarde);
+  } catch (e) {
+    if (!(e instanceof ErreurSauvegarde)) console.warn(e);
+    erreurImport(e instanceof ErreurSauvegarde ? e.message : 'Ce fichier est illisible.');
+    return;
+  }
+  const date = sauvegarde.date ? new Date(sauvegarde.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : null;
+  const jours = new Set(sauvegarde.stats.map((e) => e.jour)).size;
+  const f = feuille('Importer la sauvegarde ?', [
+    el('p', {}, `Sauvegarde${date ? ` du ${date}` : ''} : ${pluriel(sauvegarde.livres.length, 'livre')}, `
+      + `${pluriel(sauvegarde.marquePages.length, 'marque-page')}, statistiques de ${pluriel(jours, 'jour')}.`),
+    el('ul', { class: 'sauvegarde-liste' },
+      el('li', {}, 'Vos réglages seront remplacés par ceux de la sauvegarde.'),
+      el('li', {}, 'Marque-pages : pour chaque livre, le plus récent est gardé.'),
+      el('li', {}, 'Statistiques : fusionnées, sans compter deux fois la même lecture.'),
+      plan.aReimporter.length ? el('li', {}, `${pluriel(plan.aReimporter.length, 'livre')} à réimporter (fichier absent de cet appareil).`) : null),
+    el('div', { class: 'rangee-boutons' },
+      el('button', { class: 'bouton', onclick: () => f.fermer() }, 'Annuler'),
+      el('button', { class: 'bouton bouton-principal', id: 'confirmer-import', onclick: () => { f.fermer(); appliquer(sauvegarde, plan); } }, 'Importer')),
+  ]);
+}
+
+async function appliquer(sauvegarde, plan) {
+  let aReimporter;
+  try {
+    aReimporter = await appliquerImport(plan);
+    if (sauvegarde.reglages) modifierReglages({ ...DEFAUTS, ...sauvegarde.reglages, montee: { ...DEFAUTS.montee, ...(sauvegarde.reglages.montee ?? {}) } });
+  } catch (e) {
+    console.warn(e);
+    erreurImport("L'import n'a pas pu être enregistré sur cet appareil.");
+    return;
+  }
+  const contenu = [el('p', {}, 'Sauvegarde importée : marque-pages, statistiques et réglages sont à jour.')];
+  if (aReimporter.length) {
+    contenu.push(
+      el('p', {}, 'Livres à réimporter depuis l’app Fichiers (ils apparaissent aussi dans la bibliothèque) :'),
+      el('ul', { class: 'sauvegarde-liste', id: 'livres-a-reimporter' }, aReimporter.map((l) =>
+        el('li', {}, el('strong', {}, l.titre), [l.auteur, l.nomFichier].filter(Boolean).length ? ` — ${[l.auteur, l.nomFichier].filter(Boolean).join(' · ')}` : ''))));
+  }
+  const f = feuille('Import terminé', [
+    ...contenu,
+    el('button', { class: 'bouton bouton-principal bouton-large', onclick: () => { f.fermer(); location.hash = '#/bibliotheque'; } }, 'Voir la bibliothèque'),
+    el('button', { class: 'bouton bouton-large', onclick: () => f.fermer() }, 'OK'),
+  ]);
+}
 
 const MOT_EXEMPLE = 'lecture';
 
@@ -93,6 +188,11 @@ export function creerEcranReglages() {
     },
   }, 'Rechercher une mise à jour');
 
+  const selecteurSauvegarde = el('input', {
+    type: 'file', accept: '.json,application/json', hidden: true, id: 'fichier-sauvegarde',
+    onchange: () => { const f = selecteurSauvegarde.files[0]; selecteurSauvegarde.value = ''; if (f) importer(f); },
+  });
+
   const racine = el('section', { class: 'ecran ecran-defilant', id: 'ecran-reglages', hidden: true },
     el('header', { class: 'entete-ecran' }, el('h1', {}, 'Réglages')),
     apercu,
@@ -113,6 +213,16 @@ export function creerEcranReglages() {
       ajouter(interrupteur({ libelle: 'Lettre pivot colorée', lire: () => r().pivotColore, ecrire: (v) => modifierReglages({ pivotColore: v }) })),
       el('div', { class: 'reglage' }, el('div', { class: 'reglage-libelle' }, 'Couleur de la lettre pivot'), pastilles)),
 
+    el('h2', { class: 'titre-section' }, 'Sauvegarde'),
+    el('div', { class: 'groupe' },
+      el('div', { class: 'reglage' },
+        el('p', { class: 'reglage-aide sauvegarde-aide' }, "Tout reste sur cet appareil. Pour changer d'iPhone ou garder une copie : exportez une sauvegarde "
+          + '(livres sans leurs fichiers, marque-pages, statistiques, réglages), puis importez-la sur l’autre appareil et réimportez-y vos livres.'),
+        el('div', { class: 'rangee-boutons' },
+          el('button', { class: 'bouton', id: 'bouton-exporter', onclick: exporter }, 'Exporter'),
+          el('button', { class: 'bouton', id: 'bouton-importer-sauvegarde', onclick: () => selecteurSauvegarde.click() }, 'Importer'))),
+      selecteurSauvegarde),
+
     el('h2', { class: 'titre-section' }, 'Aide'),
     el('div', { class: 'groupe aide' },
       el('h3', {}, 'Pendant la lecture'),
@@ -125,7 +235,9 @@ export function creerEcranReglages() {
       el('ul', {},
         el('li', {}, "Formats acceptés : ePub (sans DRM) et PDF contenant du texte. Un PDF scanné (images sans couche texte) n'est pas pris en charge."),
         el('li', {}, "Limite connue : sur un PDF à plusieurs colonnes, l'ordre des mots peut être imparfait."),
-        el('li', {}, "Tout reste sur cet appareil : aucun compte, aucune donnée envoyée. Pour changer d'appareil, utilisez l'export de sauvegarde."))),
+        el('li', {}, "Chapitres : ceux de la table des matières de l'ePub ou des signets du PDF, sur deux niveaux (parties et chapitres) ; un PDF sans signets est découpé en repères de 10 pages."),
+        el('li', {}, "Tout reste sur cet appareil : aucun compte, aucune donnée envoyée. Pour changer d'appareil, utilisez l'export de sauvegarde."),
+        el('li', {}, 'Statistiques : seul le temps de lecture compte (pauses exclues) ; chaque mot est rangé dans la tranche de la vitesse à laquelle il a été affiché.'))),
 
     el('h2', { class: 'titre-section' }, 'À propos'),
     el('div', { class: 'groupe' },

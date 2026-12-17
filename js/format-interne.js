@@ -1,10 +1,14 @@
 // Format interne commun à tous les formats de livre (module pur).
 //
 // Les analyseurs (ePub, PDF, et plus tard .docx, .txt) produisent des « blocs » :
-//   [{ titre: 'Chapitre 1' | null, paragraphes: ['…', '…'], navigation?: true }, …]
+//   [{ titre: 'Chapitre 1' | null, paragraphes: ['…', '…'], niveau?: 2, navigation?: true }, …]
+// niveau : 1 (par défaut) pour une partie ou un chapitre, 2 pour un chapitre à l'intérieur d'une partie.
 // navigation : simple repère (ex. « Pages 11 à 20 » d'un PDF sans signets), sans pause de titre.
 // construireTexte() les transforme en :
-//   { mots: string[], phrases: number[], chapitres: [{ titre, indexDebut }], versionTokenizer }
+//   { mots: string[], phrases: number[], chapitres: [{ titre, indexDebut, niveau? }], versionTokenizer }
+// Une partie sans texte propre (« Première partie » suivie de ses chapitres) est gardée : elle
+// commence au même mot que son premier chapitre. Un titre sans texte qui n'englobe rien
+// (« Couverture » faite d'une seule image…) est ignoré.
 // Le moteur RSVP et l'interface ne connaissent QUE ce format.
 
 import { segmenter, finDePhraseEntre, VERSION_TOKENIZER } from './tokenizer.js';
@@ -14,15 +18,31 @@ export function construireTexte(blocs) {
   const mots = [];
   const phrases = [];
   const chapitres = [];
+  let enAttente = [];      // titres de blocs sans texte, en attente du chapitre suivant
+
+  const chapitre = (bloc) => ({
+    titre: bloc.titre.trim(),
+    indexDebut: mots.length,
+    ...(bloc.niveau > 1 ? { niveau: bloc.niveau } : {}),
+    ...(bloc.navigation ? { navigation: true } : {}),
+  });
 
   for (const bloc of blocs) {
-    const debutBloc = mots.length;
+    const niveau = bloc.niveau > 1 ? bloc.niveau : 1;
     let titreEnregistre = false;
     for (const paragraphe of bloc.paragraphes) {
       const morceaux = segmenter(paragraphe);
       if (!morceaux.length) continue;
-      if (bloc.titre && !titreEnregistre) {
-        chapitres.push({ titre: bloc.titre.trim(), indexDebut: debutBloc, ...(bloc.navigation ? { navigation: true } : {}) });
+      if (!titreEnregistre) {
+        // Parties englobantes en attente : seules les plus proches de niveau inférieur sont gardées.
+        const parents = [];
+        let plafond = niveau;
+        for (let k = enAttente.length - 1; k >= 0; k--) {
+          if (enAttente[k].niveau < plafond) { parents.unshift(enAttente[k].bloc); plafond = enAttente[k].niveau; }
+        }
+        enAttente = [];
+        for (const p of parents) chapitres.push(chapitre(p));
+        if (bloc.titre) chapitres.push(chapitre(bloc));
         titreEnregistre = true;
       }
       // Début de paragraphe = début de phrase.
@@ -32,6 +52,7 @@ export function construireTexte(blocs) {
         mots.push(morceaux[i]);
       }
     }
+    if (!titreEnregistre && bloc.titre?.trim() && !bloc.navigation) enAttente.push({ bloc, niveau });
   }
   return { mots, phrases, chapitres, versionTokenizer: VERSION_TOKENIZER };
 }
@@ -67,6 +88,32 @@ export function chapitreDe(texte, i) {
     if (c.indexDebut <= i) courant = c; else break;
   }
   return courant;
+}
+
+/**
+ * Chemin du chapitre qui contient le mot i : [partie, chapitre] pour un chapitre de niveau 2,
+ * [chapitre] sinon, [] avant le premier chapitre.
+ */
+export function cheminChapitre(texte, i) {
+  let rang = -1;
+  texte.chapitres.forEach((c, k) => { if (c.indexDebut <= i) rang = k; });
+  if (rang < 0) return [];
+  const courant = texte.chapitres[rang];
+  if (!(courant.niveau > 1)) return [courant];
+  for (let k = rang - 1; k >= 0; k--) {
+    if (!(texte.chapitres[k].niveau > 1)) return [texte.chapitres[k], courant];
+  }
+  return [courant];
+}
+
+/**
+ * Titres à montrer quand la lecture arrive au mot i, ou null si aucun chapitre (hors repères de
+ * navigation) ne commence ici. Un chapitre de niveau 2 est précédé du titre de sa partie.
+ */
+export function titresA(texte, i) {
+  const debutent = texte.chapitres.filter((c) => c.indexDebut === i && !c.navigation);
+  if (!debutent.length) return null;
+  return cheminChapitre(texte, i).map((c) => c.titre);
 }
 
 /** Facteur de durée d'un mot : fins de phrase, ponctuation, mots longs. */

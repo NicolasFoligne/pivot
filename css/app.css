@@ -154,6 +154,9 @@ body.en-lecture #onglets { transform: translateY(100%); opacity: 0; pointer-even
 :root[data-theme='sombre'] .bouton-danger { color: #ff7b72; }
 .bouton-large { display: block; width: 100%; margin-top: 10px; }
 .bouton:disabled { opacity: 0.5; }
+a.bouton { display: flex; align-items: center; justify-content: center; text-decoration: none; color: var(--texte); }
+a.bouton.bouton-principal { color: var(--sur-accent); }
+.sauvegarde-aide { margin: 0 0 10px; }
 .bouton-icone {
   width: 44px; height: 44px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -258,7 +261,11 @@ input[type='range'] { width: 100%; height: 44px; margin: 0; accent-color: var(--
   text-transform: uppercase;
   color: var(--accent);
   white-space: normal;
+  flex-direction: column;
+  gap: 0.5em;
 }
+.mot-titre-partie { font-size: 0.62em; color: var(--muet); letter-spacing: 0.12em; }
+.mot-titre-chapitre { display: block; }
 
 /* Repères de visée : une ligne horizontale au-dessus et au-dessous, avec un trait vertical sur le pivot. */
 .repere { position: relative; height: 16px; }
@@ -464,7 +471,12 @@ body.en-lecture .controles { opacity: 0; pointer-events: none; }
   min-height: 48px; padding: 10px 4px;
   border: 0; border-bottom: 1px solid var(--bordure); background: transparent; cursor: pointer;
 }
-.chapitre-actuel { color: var(--accent); font-weight: 600; }
+.chapitre { display: flex; align-items: baseline; gap: 12px; color: var(--texte); font: inherit; }
+.chapitre-titre { flex: 1; min-width: 0; }
+.chapitre-position { color: var(--muet); font-size: 13px; font-variant-numeric: tabular-nums; }
+.chapitre-sous { padding-left: 22px; font-size: 15px; }
+.chapitre-lu .chapitre-titre { color: var(--muet); }
+.chapitre-actuel, .chapitre-actuel .chapitre-titre { color: var(--accent); font-weight: 600; }
 
 .banniere {
   position: fixed;
@@ -502,3 +514,55 @@ body.en-lecture .controles { opacity: 0; pointer-events: none; }
 .import-ligne { display: flex; justify-content: space-between; gap: 12px; margin: 8px 0 6px; font-size: 15px; }
 .import-pourcentage { color: var(--muet); font-variant-numeric: tabular-nums; }
 .import-erreur { margin: 0 0 8px; }
+
+/* ---------- Statistiques ---------- */
+.stats-tuiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stats-tuile { background: var(--surface); border: 1px solid var(--bordure); border-radius: var(--rayon); padding: 12px 10px; }
+.stats-valeur { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.stats-libelle { color: var(--muet); font-size: 12px; margin-top: 2px; }
+.stats-note { color: var(--muet); font-size: 13px; margin: 8px 4px 0; }
+.stats-groupe { padding: 14px; }
+.stats-groupe .stats-note { margin: 10px 0 0; }
+.stats-sous-titre { font-size: 15px; margin: 18px 0 8px; }
+
+.stats-graphique { position: relative; padding-top: 18px; }
+.stats-max { position: absolute; top: 0; left: 0; font-size: 11px; color: var(--muet); font-variant-numeric: tabular-nums; }
+.stats-colonnes {
+  display: flex; align-items: stretch; height: 140px;
+  border-top: 1px dashed var(--bordure); border-bottom: 1px solid var(--bordure-forte);
+}
+.stats-colonne {
+  flex: 1; min-width: 0; height: 100%;
+  display: flex; align-items: flex-end;
+  padding: 0 1px;                       /* 2 px d'écart entre deux barres */
+  border: 0; background: transparent; cursor: pointer; border-radius: 4px 4px 0 0;
+}
+.stats-colonne[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.stats-barre { display: block; width: 100%; background: var(--accent); border-radius: 4px 4px 0 0; }
+.stats-axe { display: flex; justify-content: space-between; font-size: 11px; color: var(--muet); margin-top: 4px; }
+.stats-detail { margin: 10px 0 0; font-size: 14px; min-height: 2.9em; }
+.stats-detail strong::first-letter { text-transform: uppercase; }
+
+.stats-tranches { display: flex; flex-direction: column; gap: 10px; }
+.stats-tranche { display: grid; grid-template-columns: 74px 1fr auto; align-items: center; gap: 10px; font-size: 13px; }
+.stats-tranche-libelle { font-variant-numeric: tabular-nums; }
+.stats-tranche-piste { height: 10px; }
+.stats-tranche-barre { display: block; height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
+.stats-tranche-valeurs { color: var(--muet); font-variant-numeric: tabular-nums; text-align: right; min-width: 96px; }
+
+.stats-livre {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
+  padding: 12px 0; border: 0; border-bottom: 1px solid var(--bordure); background: transparent;
+  text-align: left; color: var(--texte); font: inherit; cursor: pointer;
+}
+.stats-livre:last-child { border-bottom: 0; }
+.stats-livre-titre { font-weight: 600; }
+.stats-supprime { font-weight: 400; color: var(--muet); }
+.stats-livre-valeurs { color: var(--muet); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+/* ---------- Bibliothèque : livres à réimporter, sauvegarde ---------- */
+.titre-attendus { margin-top: 22px; }
+.carte-attendue { opacity: 0.92; border-style: dashed; }
+.carte-attendue .couverture-vide { background: var(--bordure-forte); color: var(--texte); }
+.sauvegarde-liste { margin: 6px 0 12px; padding-left: 20px; }
+.sauvegarde-liste li { margin: 2px 0; }

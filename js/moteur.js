@@ -9,7 +9,7 @@
 // Le moteur ne touche pas au DOM : il annonce ce qu'il faut afficher (écouteurs),
 // ce qui permet de le tester avec une horloge simulée (tests.html).
 
-import { ciblePhrasePrecedente, cibleSuivante, chapitreDe, facteurDuree } from './format-interne.js';
+import { ciblePhrasePrecedente, cibleSuivante, chapitreDe, facteurDuree, titresA } from './format-interne.js';
 
 export const VITESSE_MIN = 250;
 export const VITESSE_MAX = 1000;
@@ -45,7 +45,7 @@ export class Moteur {
     this._reinitialiserPosition();
   }
 
-  /** ecouteurs : mot({index, mot, vitesse, duree}), titre({titre, index}), etat(etat), vitesse(v), fin() */
+  /** ecouteurs : mot({index, mot, vitesse, duree}), titre({titre, titres, index}), etat(etat), vitesse(v), fin() */
   sur(nom, fn) { this.ecouteurs[nom] = fn; return this; }
   _emettre(nom, donnees) { this.ecouteurs[nom]?.(donnees); }
 
@@ -133,13 +133,13 @@ export class Moteur {
     }
     this.aAfficher = false;
 
-    // Début de chapitre : titre affiché 1,5 s.
-    const chapitre = this.texte.chapitres.find((c) => c.indexDebut === this.index);
-    if (chapitre && !chapitre.navigation && this.titreMontre !== this.index) {
+    // Début de chapitre : titre affiché 1,5 s (précédé de celui de la partie pour un sous-chapitre).
+    const titres = this.titreMontre !== this.index ? titresA(this.texte, this.index) : null;
+    if (titres) {
       this.titreMontre = this.index;
       this.aAfficher = true;
       this._programmer(maintenant, PAUSE_CHAPITRE_MS);
-      this._emettre('titre', { titre: chapitre.titre, index: this.index });
+      this._emettre('titre', { titre: titres[titres.length - 1], titres, index: this.index });
       return;
     }
 
