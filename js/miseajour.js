@@ -1,6 +1,7 @@
 // Service worker : enregistrement et bannière « Nouvelle version disponible ».
 
 let enAttente = null;
+let miseAJourDemandee = false;
 
 function montrerBanniere(worker) {
   enAttente = worker;
@@ -13,12 +14,15 @@ export async function initialiserMisesAJour() {
   bouton.addEventListener('click', () => {
     if (!enAttente) return;
     bouton.disabled = true;
+    miseAJourDemandee = true;
     enAttente.postMessage({ type: 'activer' });
   });
 
   let rechargement = false;
+  // On ne recharge que si l'utilisateur a demandé la mise à jour : à la toute première visite,
+  // le service worker prend aussi le contrôle de la page (clients.claim), sans qu'il faille recharger.
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (rechargement) return;
+    if (rechargement || !miseAJourDemandee) return;
     rechargement = true;
     location.reload();
   });

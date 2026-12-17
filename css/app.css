@@ -495,3 +495,10 @@ body.en-lecture .controles { opacity: 0; pointer-events: none; }
   z-index: 70;
 }
 .toast.visible { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---------- Import ---------- */
+.import-fichier { margin: 6px 0 12px; color: var(--muet); word-break: break-word; }
+.import-barre { height: 8px; border-radius: 4px; }
+.import-ligne { display: flex; justify-content: space-between; gap: 12px; margin: 8px 0 6px; font-size: 15px; }
+.import-pourcentage { color: var(--muet); font-variant-numeric: tabular-nums; }
+.import-erreur { margin: 0 0 8px; }
