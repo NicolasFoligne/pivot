@@ -128,9 +128,52 @@ Dépôt public : jamais de livre de test (.epub, .pdf) ni de donnée personnelle
 - **IndexedDB v2** : magasins `stats` et `attendus`.
 - Hors ligne vérifié par `outils/verifier.cjs` : tests.html, import PDF (pdf.js + worker) et ePub, lecture, stats, export.
 
+## Phase 4 (v0.4.0) — autres formats de livres
+
+Demande : « tous les formats proposés » = TXT, DOCX, MOBI/AZW/AZW3/PRC sans DRM, FB2, HTML (ODT et RTF non retenus).
+- **Détection** (`detecterFormat`) : signature d'abord (`%PDF-` ; zip : `mimetype` epub en tête → ePub, OpenDocument
+  → non pris en charge, sinon le répertoire central : `word/document.xml` → docx, `META-INF/container.xml` → ePub,
+  `.fb2` → fb2 ; `BOOKMOBI`/`TEXtREAd` à l'octet 60 → mobi ; `CONT` ou `\xeaDRMION\xee` → `kfx` (refusé) ; conteneur OLE
+  `D0CF11E0` → `doc` (ancien Word) ou `mot-de-passe` si .docx ; `{\rtf` → format ; `<FictionBook` → fb2 ; `<html` → html),
+  puis extension (.txt → txt ; extension connue sans signature → corrompu). Format enregistré : `mobi`, ou `azw3` pour
+  un KF8 seul.
+- **Où ça tourne** : TXT entièrement dans le worker (message `txt`, renvoie aussi titre et auteur) ; Word, FB2, Kindle,
+  HTML dans la page (DOMParser), puis message `blocs` au worker (nettoyage, découpage).
+- **TXT** (`texte.js`) : BOM UTF-8/16, encodage déclaré, UTF-8 strict, sinon Windows-1252. Paragraphes : lignes vides
+  (si ≥ 10 % des lignes), sinon retraits de première ligne (20 à 90 % des lignes), sinon une ligne = un paragraphe ;
+  césures recollées. Titres : ligne courte isolée « Chapitre … », « CHAPITRE PREMIER », chiffre romain seul, Prologue,
+  Épilogue… ; parties « Première partie », « Livre II »… ; un sous-titre court qui suit une étiquette est ajouté
+  (« CHAPITRE PREMIER — LA GARE »). Gutenberg : en-tête et licence retirés, Title/Author repris, titre répété en tête retiré.
+- **HTML** (`html.js`) : retire script, style, nav, header, footer, aside, form, rôles de navigation… ; lit l'article
+  unique, sinon main, sinon body. Titre og:title, `<title>`, h1 ; auteur meta author. Chapitres : h1 unique en tête =
+  titre du livre (non lu) ; les deux niveaux d'intertitres suivants = parties / chapitres ; plus profond = texte.
+- **Word** (`docx.js`) : styles « heading n » / « Titre n » ou `outlineLvl` (héritage `basedOn`), les deux niveaux les plus
+  hauts = parties / chapitres. Ignorés : tableaux, table des matières (styles toc n, sdt « Table of Contents »), légendes,
+  texte supprimé ou masqué, codes de champ, dessins, zones de texte, appels de note. Style Title/Subtitle/Author/Date =
+  métadonnées. `docProps/core.xml` : dc:title (« Microsoft Word - » retiré), dc:creator.
+- **FB2** (`fb2.js`) : encodage de la déclaration XML ; XML mal formé réparé (& isolé, entités HTML) ; corps sans les
+  `body name="notes"` ; sections titrées de profondeur 1 et 2 = parties / chapitres (titre en plusieurs `p` joints par
+  « — »), plus profond = texte ; p, subtitle, v, text-author, poem, stanza, cite, epigraph ; appels de note, images,
+  tableaux ignorés. Couverture : coverpage → binary base64. `.fb2.zip` / `.fbz` décompressés.
+- **Kindle** (`mobi.js`) : base Palm ; en-tête PalmDOC (compression 1, 2 = PalmDOC, 17480 = HUFF/CDIC ; chiffrement ≠ 0
+  → `drm`) ; en-tête MOBI (encodage, version, EXTH 100 auteur / 503 titre / 201 couverture, index NCX, FDST, SKEL, FRAG,
+  données de fin d'enregistrement). Fichier mixte : partie MOBI 6. KF8 (AZW3) : flux 0 du FDST, squelettes + fragments
+  réassemblés. Table NCX sur deux niveaux (racine unique déroulée), ancres insérées aux positions ; MOBI 6 : page de
+  sommaire du « guide » retirée jusqu'au saut de page suivant. Calibre écrit en MOBI 6 une table à plat (un niveau).
+- **Sommaires intégrés** (`epub.js`, tous formats HTML) : liste de ≥ 3 entrées presque entièrement en liens ignorée, avec
+  son titre (« Table des matières », « Table of Contents », « Sommaire »…) s'il la précède.
+- **Bibliothèque** : `accept` élargi (extensions + types MIME) ; l'app Fichiers d'iOS peut griser une extension
+  inconnue d'iOS (.mobi, .azw3, .fb2) : second sélecteur sans filtre, lien « Un fichier est grisé ? Choisir n'importe
+  quel fichier ». Libellés : Kindle (MOBI), Kindle (AZW3), Word, FB2, HTML, Texte.
+- **Erreurs** : `drm` générique (Kindle compris), `kfx`, `doc`, `mot-de-passe` générique, `format` liste les formats.
+- **Tests** : `js/tests-formats.js` (fichiers fabriqués en mémoire, dont un MOBI HUFF/CDIC synthétique) ;
+  `outils/verifier.cjs` importe texte, HTML, Word, FB2 (à la main et par pandoc), MOBI 6, mixte, AZW3 (Calibre),
+  MOBI marqué chiffré, KFX, .doc, RTF.
+
 ## État des phases
 
 - **Phase 1** (v0.1.0) : architecture, format interne, écrans et navigation, moteur, découpage, vitesse et montée,
   commandes et gestes, Réglages, tests.html, service worker, manifest, icônes ; texte de démonstration.
 - **Phase 2** (v0.2.0) : import ePub/PDF, nettoyage, SHA-256, bibliothèque (couverture, auteur, % lu, suppression), marque-page, erreurs claires.
 - **Phase 3** (v0.3.0) : chapitres sur deux niveaux, statistiques (tranches de vitesse, 30 jours), export/import de sauvegarde, hors ligne complet.
+- **Phase 4** (v0.4.0) : formats TXT, HTML, Word (.docx), FB2, Kindle sans DRM (MOBI, AZW, AZW3, PRC) ; KFX et .doc refusés avec un message clair.

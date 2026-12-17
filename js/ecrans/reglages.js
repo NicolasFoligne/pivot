@@ -233,9 +233,11 @@ export function creerEcranReglages() {
         el('li', {}, 'À la pause : progression, temps restant, chapitres et réglage de la vitesse.')),
       el('h3', {}, 'Livres'),
       el('ul', {},
-        el('li', {}, "Formats acceptés : ePub (sans DRM) et PDF contenant du texte. Un PDF scanné (images sans couche texte) n'est pas pris en charge."),
+        el('li', {}, "Formats acceptés : ePub, PDF contenant du texte, Kindle (MOBI, AZW, AZW3, PRC), Word (.docx), FB2, pages HTML et texte (.txt). Un PDF scanné (images sans couche texte) n'est pas pris en charge."),
+        el('li', {}, "Livres protégés : les livres verrouillés par des DRM (dont la plupart des livres achetés sur Kindle) et le format Kindle KFX ne peuvent pas être lus. Un livre sans DRM dans un autre format peut être converti en ePub avec le logiciel gratuit Calibre, sur un ordinateur."),
+        el('li', {}, "Sur iPhone, l'app Fichiers peut griser les fichiers .mobi, .azw3 ou .fb2 : touchez « Choisir n’importe quel fichier » en bas de la bibliothèque."),
         el('li', {}, "Limite connue : sur un PDF à plusieurs colonnes, l'ordre des mots peut être imparfait."),
-        el('li', {}, "Chapitres : ceux de la table des matières de l'ePub ou des signets du PDF, sur deux niveaux (parties et chapitres) ; un PDF sans signets est découpé en repères de 10 pages."),
+        el('li', {}, "Chapitres, sur deux niveaux (parties et chapitres) : table des matières de l'ePub ou du livre Kindle, signets du PDF, titres du document Word, sections du FB2, intertitres de la page HTML, lignes « Chapitre… » du texte. Un PDF sans signets est découpé en repères de 10 pages."),
         el('li', {}, "Tout reste sur cet appareil : aucun compte, aucune donnée envoyée. Pour changer d'appareil, utilisez l'export de sauvegarde."),
         el('li', {}, 'Statistiques : seul le temps de lecture compte (pauses exclues) ; chaque mot est rangé dans la tranche de la vitesse à laquelle il a été affiché.'))),
 

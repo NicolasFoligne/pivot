@@ -11,13 +11,50 @@ export async function empreinte(octets) {
   return [...new Uint8Array(hache)].map((o) => o.toString(16).padStart(2, '0')).join('');
 }
 
-/** 'epub' | 'pdf' d'après le contenu (signature), à défaut d'après l'extension. */
+const latin = (o) => new TextDecoder('latin1').decode(o);
+const EXTENSIONS = {
+  pdf: 'pdf', epub: 'epub', docx: 'docx', fb2: 'fb2', fbz: 'fb2', mobi: 'mobi', azw: 'mobi', azw3: 'mobi', prc: 'mobi',
+  html: 'html', htm: 'html', xhtml: 'html', txt: 'txt', text: 'txt',
+};
+
+/**
+ * Format d'après le contenu (signature), à défaut d'après l'extension :
+ * 'pdf' | 'epub' | 'docx' | 'fb2' | 'mobi' | 'html' | 'txt',
+ * ou un code d'erreur : 'kfx' | 'doc' | 'mot-de-passe' | 'corrompu' | 'inconnu'.
+ */
 export function detecterFormat(nom, octets) {
-  const debut = String.fromCharCode(...octets.subarray(0, 1024));
+  const debut = latin(octets.subarray(0, 1024));
   const extension = (nom.match(/\.([a-z0-9]+)$/iu)?.[1] ?? '').toLowerCase();
+  const attendu = EXTENSIONS[extension];
   if (debut.includes('%PDF-')) return 'pdf';
-  if (debut.startsWith('PK\u0003\u0004')) return extension === 'pdf' ? 'corrompu' : 'epub';
-  if (extension === 'pdf' || extension === 'epub') return 'corrompu';
+  if (debut.startsWith('PK\u0003\u0004')) {
+    if (!['epub', 'docx', 'fb2', undefined].includes(attendu)) return 'corrompu';
+    // Archive zip : ePub (fichier « mimetype » en tête), Word, FB2 compressé ; le répertoire central
+    // (en fin de fichier) liste les noms de tous les fichiers.
+    const longueurNom = octets[26] | (octets[27] << 8);
+    if (debut.slice(30, 30 + longueurNom) === 'mimetype') {
+      const type = debut.slice(30 + longueurNom, 30 + longueurNom + 120);
+      if (type.includes('application/epub+zip')) return 'epub';
+      if (type.includes('opendocument')) return 'inconnu';
+    }
+    const repertoire = latin(octets.subarray(Math.max(0, octets.length - 262144)));
+    if (repertoire.includes('word/document.xml')) return 'docx';
+    if (/META-INF\/container\.xml/u.test(repertoire)) return 'epub';
+    if (/\.fb2\b/iu.test(repertoire)) return 'fb2';
+    return attendu === 'docx' || attendu === 'fb2' ? 'corrompu' : 'epub';
+  }
+  if (debut.slice(60, 68) === 'BOOKMOBI' || debut.slice(60, 68) === 'TEXtREAd') return 'mobi';
+  if (debut.startsWith('CONT') || debut.startsWith('\u00EADRMION\u00EE')) return 'kfx';
+  if (debut.startsWith('\u00D0\u00CF\u0011\u00E0')) {
+    // Conteneur OLE : ancien document Word (.doc), ou document Word chiffré par un mot de passe.
+    if (attendu === 'docx') return 'mot-de-passe';
+    return extension === 'doc' ? 'doc' : 'inconnu';
+  }
+  if (debut.startsWith('{\\rtf')) return 'inconnu';
+  if (/<FictionBook[\s>]/u.test(debut)) return 'fb2';
+  if (attendu === 'txt') return 'txt';
+  if (/<(?:!doctype\s+html|html)[\s>]/iu.test(debut) || attendu === 'html') return 'html';
+  if (attendu) return 'corrompu';
   return 'inconnu';
 }
 
@@ -51,7 +88,7 @@ export async function importerFichier(fichier, { suivi = () => {}, signal } = {}
   if (!octets.length) throw new ErreurImport('corrompu');
   const format = detecterFormat(fichier.name, octets);
   if (format === 'inconnu') throw new ErreurImport('format');
-  if (format === 'corrompu') throw new ErreurImport('corrompu');
+  if (['kfx', 'doc', 'mot-de-passe', 'corrompu'].includes(format)) throw new ErreurImport(format);
 
   suivi({ etape: 'Identification du livre', valeur: 0.03 });
   const id = await empreinte(octets);
@@ -59,23 +96,33 @@ export async function importerFichier(fichier, { suivi = () => {}, signal } = {}
   if (existant) throw new ErreurImport('doublon', { livre: existant });
   verifier();
 
-  const extraction = (v) => suivi({ etape: format === 'pdf' ? 'Lecture des pages' : 'Lecture des chapitres', valeur: 0.05 + 0.75 * v });
-  let meta, message;
+  const etape = format === 'pdf' ? 'Lecture des pages' : format === 'txt' ? 'Lecture du texte' : 'Lecture des chapitres';
+  const extraction = (v) => suivi({ etape, valeur: 0.05 + 0.75 * v });
+  let meta = {};
+  let message;
   if (format === 'pdf') {
     const { extrairePdf } = await import('./pdf.js');
     const r = await extrairePdf(octets, { progression: extraction, signal });
     meta = r;
     message = { type: 'pdf', pages: r.pages, chapitres: r.chapitres };
+  } else if (format === 'txt') {
+    // Texte brut : décodage et découpage entièrement dans le worker.
+    message = { type: 'txt', octets };
   } else {
-    const { extraireEpub } = await import('./epub.js');
-    const r = await extraireEpub(octets, { progression: extraction, signal });
-    meta = r;
-    message = { type: 'epub', blocs: r.blocs };
+    const extraire = {
+      epub: async () => (await import('./epub.js')).extraireEpub,
+      docx: async () => (await import('./docx.js')).extraireDocx,
+      fb2: async () => (await import('./fb2.js')).extraireFb2,
+      mobi: async () => (await import('./mobi.js')).extraireMobi,
+      html: async () => (await import('./html.js')).extraireHtml,
+    }[format];
+    meta = await (await extraire())(octets, { progression: extraction, signal });
+    message = { type: 'blocs', blocs: meta.blocs };
   }
   verifier();
 
   suivi({ etape: 'Nettoyage et découpage du texte', valeur: 0.82 });
-  const { blocs, texte } = await traiterDansWorker(message, {
+  const { blocs, texte, titre, auteur } = await traiterDansWorker(message, {
     progression: (v) => suivi({ etape: 'Nettoyage et découpage du texte', valeur: 0.82 + 0.12 * v }),
     signal,
   });
@@ -84,10 +131,10 @@ export async function importerFichier(fichier, { suivi = () => {}, signal } = {}
   suivi({ etape: 'Enregistrement', valeur: 0.96 });
   const livre = {
     id,
-    titre: meta.titre || titreDuFichier(fichier.name),
-    auteur: meta.auteur || null,
+    titre: meta.titre || titre || titreDuFichier(fichier.name),
+    auteur: meta.auteur || auteur || null,
     couverture: meta.couverture ?? null,
-    format,
+    format: format === 'mobi' && meta.kf8 ? 'azw3' : format,
     nomFichier: fichier.name,
     taille: fichier.size,
     nbMots: texte.mots.length,
