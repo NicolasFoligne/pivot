@@ -1,4 +1,4 @@
-// Écran Bibliothèque : liste des livres, import ePub / PDF, texte de démonstration.
+// Écran Bibliothèque : liste des livres, import (ePub, PDF, Kindle, Word, FB2, HTML, texte), texte de démonstration.
 
 import { el, toast, feuille, confirmer } from '../ui.js';
 import { listerLivres, ajouterDemo, supprimerLivre, listerAttendus, oublierAttendu } from '../livres.js';
@@ -6,19 +6,32 @@ import { importerFichier } from '../import/importer.js';
 import { MESSAGES } from '../import/erreurs.js';
 import { DEMO } from '../demo.js';
 
-const FORMATS = { epub: 'ePub', pdf: 'PDF', demo: 'Démo' };
+const FORMATS = {
+  epub: 'ePub', pdf: 'PDF', mobi: 'Kindle (MOBI)', azw3: 'Kindle (AZW3)', docx: 'Word', fb2: 'FB2', html: 'HTML', txt: 'Texte', demo: 'Démo',
+};
+// Extensions et types acceptés par le sélecteur. Sur iPhone, l'app Fichiers peut griser une extension
+// qu'iOS ne connaît pas (.mobi, .azw3, .fb2…) : un second sélecteur, sans filtre, est proposé.
+const ACCEPTES = [
+  '.epub', '.pdf', '.mobi', '.azw', '.azw3', '.prc', '.docx', '.fb2', '.fbz', '.html', '.htm', '.xhtml', '.txt',
+  'application/epub+zip', 'application/pdf', 'application/x-mobipocket-ebook', 'application/vnd.amazon.ebook',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/x-fictionbook+xml',
+  'text/html', 'text/plain',
+].join(',');
 
 export function creerEcranBibliotheque({ ouvrirLivre, livreSupprime }) {
   const liste = el('div', { class: 'liste-livres' });
-  const selecteur = el('input', {
-    type: 'file', accept: '.epub,.pdf,application/epub+zip,application/pdf', multiple: true, hidden: true,
-    onchange: () => { const fichiers = [...selecteur.files]; selecteur.value = ''; importerTous(fichiers); },
-  });
+  const choisir = (champ) => () => { const fichiers = [...champ.files]; champ.value = ''; importerTous(fichiers); };
+  const selecteur = el('input', { type: 'file', accept: ACCEPTES, multiple: true, hidden: true });
+  selecteur.onchange = choisir(selecteur);
+  const selecteurLibre = el('input', { type: 'file', multiple: true, hidden: true, id: 'fichier-libre' });
+  selecteurLibre.onchange = choisir(selecteurLibre);
+  const lienLibre = () => el('button', { class: 'lien lien-fichier-libre', onclick: () => selecteurLibre.click() },
+    'Un fichier est grisé ? Choisir n’importe quel fichier');
   const racine = el('section', { class: 'ecran ecran-defilant', id: 'ecran-bibliotheque', hidden: true },
     el('header', { class: 'entete-ecran' },
       el('h1', {}, 'Bibliothèque'),
       el('button', { class: 'bouton bouton-principal', id: 'bouton-importer', onclick: () => selecteur.click() }, 'Importer')),
-    liste, selecteur);
+    liste, selecteur, selecteurLibre);
 
   async function essayerDemo() {
     await ajouterDemo();
@@ -94,9 +107,10 @@ export function creerEcranBibliotheque({ ouvrirLivre, livreSupprime }) {
         el('span', {}, 'lec'), el('span', { class: 'lettre-pivot-demo' }, 't'), el('span', {}, 'ure')),
       el('h2', {}, 'Bienvenue dans Pivot'),
       el('p', {}, "Pivot affiche les mots d'un livre un par un, au centre de l'écran. Votre œil ne bouge plus : seuls les mots changent, et vous lisez plus vite."),
-      el('p', {}, "Importez un livre ePub ou PDF depuis l'app Fichiers, ou commencez par le texte de démonstration."),
+      el('p', {}, "Importez un livre depuis l'app Fichiers (ePub, PDF, Kindle sans DRM, Word, FB2, HTML ou texte), ou commencez par le texte de démonstration."),
       el('button', { class: 'bouton bouton-principal bouton-large', onclick: essayerDemo }, 'Essayer le texte de démonstration'),
-      el('button', { class: 'bouton bouton-large', onclick: () => selecteur.click() }, 'Importer un livre'));
+      el('button', { class: 'bouton bouton-large', onclick: () => selecteur.click() }, 'Importer un livre'),
+      lienLibre());
   }
 
   function carte(livre) {
@@ -180,6 +194,7 @@ export function creerEcranBibliotheque({ ouvrirLivre, livreSupprime }) {
     if (!livres.some((l) => l.id === DEMO.id)) {
       elements.push(el('button', { class: 'lien', onclick: essayerDemo }, 'Ajouter le texte de démonstration'));
     }
+    elements.push(lienLibre());
     liste.replaceChildren(...elements);
   }
 

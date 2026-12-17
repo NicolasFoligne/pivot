@@ -4,7 +4,7 @@
 // La nouvelle version ne s'active pas toute seule : la page affiche
 // « Nouvelle version disponible » et envoie { type: 'activer' }.
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const CACHE = `pivot-${VERSION}`;
 
 const FICHIERS = [
@@ -37,6 +37,7 @@ const FICHIERS = [
   './js/affichage.js',
   './js/gestes.js',
   './js/tests.js',
+  './js/tests-formats.js',
   './js/stats.js',
   './js/sauvegarde.js',
   './js/import/importer.js',
@@ -45,6 +46,11 @@ const FICHIERS = [
   './js/import/pdf.js',
   './js/import/nettoyage.js',
   './js/import/travailleur.js',
+  './js/import/texte.js',
+  './js/import/html.js',
+  './js/import/mobi.js',
+  './js/import/docx.js',
+  './js/import/fb2.js',
   './lib/jszip/jszip.min.js',
   './lib/pdfjs/pdf.min.js',
   './lib/pdfjs/pdf.worker.min.js',

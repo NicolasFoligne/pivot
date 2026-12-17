@@ -82,16 +82,29 @@ function aIgnorer(el, nom) {
   const texte = el.textContent.trim();
   // Appel de note : <sup><a href="#n1">1</a></sup>, <a href="notes.xhtml#n1">[1]</a>
   if (nom === 'sup' && el.querySelector('a') && /^[\[(]?\s*(\d{1,3}|[*†‡]+|[ivx]{1,4})\s*[\])]?$/iu.test(texte)) return true;
-  if (nom === 'a' && /#/.test(el.getAttribute('href') ?? '') && /^[\[(]\s*\d{1,3}\s*[\])]$|^\d{1,3}$|^[*†‡]+$/u.test(texte)
-    && (el.closest('sup') || /^[\[(]/u.test(texte) || el.parentElement?.localName === 'sup')) return true;
+  if (nom === 'a' && (/#/.test(el.getAttribute('href') ?? '') || el.hasAttribute('filepos') || el.getAttribute('type') === 'note')
+    && /^[\[(]\s*\d{1,3}\s*[\])]$|^\d{1,3}$|^[*†‡]+$/u.test(texte)
+    && (el.closest('sup') || /^[\[(]/u.test(texte) || el.parentElement?.localName === 'sup' || el.getAttribute('type') === 'note')) return true;
+  // Liste de liens (sommaire intégré au texte) : au moins 3 entrées, presque tout le texte est dans des liens.
+  if ((nom === 'ol' || nom === 'ul') && estListeDeLiens(el, texte)) return true;
   return false;
+}
+
+function estListeDeLiens(liste, texte) {
+  const items = [...liste.querySelectorAll('li')];
+  if (items.length < 3 || !items.every((li) => li.querySelector('a'))) return false;
+  const sansEspaces = (t) => t.replace(/\s+/gu, '').length;
+  const lie = [...liste.querySelectorAll('a')].reduce((n, a) => n + sansEspaces(a.textContent), 0);
+  return lie >= 0.75 * sansEspaces(texte);
 }
 
 const BLOCS = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol', 'dl', 'dd', 'dt', 'blockquote', 'pre',
   'section', 'article', 'header', 'footer', 'main', 'figure', 'hr', 'address', 'center', 'body', 'tr', 'td', 'th']);
 const TITRES = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 
+const RE_TITRE_SOMMAIRE = /^(?:table des mati[eè]res|table|sommaire|table of contents|contents|index)\s*:?$/iu;
 const normaliserTitre = (t) => (t ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const egalTitre = (a, b) => !!normaliserTitre(a) && normaliserTitre(a) === normaliserTitre(b);
 function memeTitre(a, b) {
   const x = normaliserTitre(a), y = normaliserTitre(b);
   return !!x && !!y && (x === y || x.includes(y) || y.includes(x));
@@ -102,9 +115,11 @@ function memeTitre(a, b) {
  * etat : { blocs, bloc } (bloc courant) ; ancres : Map(id → [{ titre, niveau }]) pour ce fichier
  * (une simple chaîne est acceptée comme titre de niveau 1).
  * Un intertitre (h1…h6) identique au titre d'un chapitre qui vient de commencer (y compris
- * la partie qui l'englobe) n'est pas répété.
+ * la partie qui l'englobe) n'est pas répété ; ni un premier paragraphe qui lui est strictement égal
+ * (titres mis en forme sans h1…h6, comme dans les MOBI).
+ * racine : élément à parcourir (par défaut le corps du document).
  */
-export function extraireParagraphes(doc, etat, ancres = new Map()) {
+export function extraireParagraphes(doc, etat, ancres = new Map(), { racine } = {}) {
   let tampon = '';
   let titreEnCours = false;
   etat.titresRecents ??= [];
@@ -122,7 +137,7 @@ export function extraireParagraphes(doc, etat, ancres = new Map()) {
     tampon = '';
     if (!texte) return;
     if (!etat.bloc) { etat.bloc = { titre: null, paragraphes: [] }; etat.blocs.push(etat.bloc); }
-    if (titreEnCours && !etat.bloc.paragraphes.length && etat.titresRecents.some((t) => memeTitre(texte, t))) return;
+    if (!etat.bloc.paragraphes.length && etat.titresRecents.some((t) => (titreEnCours ? memeTitre(texte, t) : egalTitre(texte, t)))) return;
     etat.bloc.paragraphes.push(texte);
     etat.titresRecents = [];
   }
@@ -133,7 +148,15 @@ export function extraireParagraphes(doc, etat, ancres = new Map()) {
       const nom = enfant.localName.toLowerCase();
       const id = enfant.getAttribute('id');
       if (id && ancres.has(id)) { ouvrir(ancres.get(id)); ancres.delete(id); }
-      if (aIgnorer(enfant, nom)) continue;
+      if (aIgnorer(enfant, nom)) {
+        // Sommaire intégré (liste de liens ignorée) : son titre (« Table des matières »…) ne se lit pas non plus.
+        if (nom === 'ol' || nom === 'ul') {
+          vider();
+          const paragraphes = etat.bloc?.paragraphes;
+          if (paragraphes?.length && RE_TITRE_SOMMAIRE.test(paragraphes.at(-1))) paragraphes.pop();
+        }
+        continue;
+      }
       if (nom === 'br') { tampon += ' '; continue; }
       const bloc = BLOCS.has(nom);
       if (bloc) vider();
@@ -144,7 +167,7 @@ export function extraireParagraphes(doc, etat, ancres = new Map()) {
       if (titre) titreEnCours = false;
     }
   }
-  const corps = doc.body ?? doc.getElementsByTagNameNS('*', 'body')[0] ?? doc.documentElement;
+  const corps = racine ?? doc.body ?? doc.getElementsByTagNameNS('*', 'body')[0] ?? doc.documentElement;
   if (ancres.has('')) { ouvrir(ancres.get('')); ancres.delete(''); }
   parcourir(corps);
   vider();
@@ -222,7 +245,7 @@ function tableDesMatieres(manifeste, spineToc, lire) {
 }
 
 /** Miniature JPEG (data URL) d'une image de couverture, ou null. */
-async function miniature(octets, type) {
+export async function miniature(octets, type) {
   try {
     const url = URL.createObjectURL(new Blob([octets], { type }));
     try {

@@ -62,11 +62,11 @@ function statique() {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       if (e.name === '.git' || e.name === 'node_modules') continue;
       const p = path.join(d, e.name);
-      if (e.isDirectory()) chercherLivres(p); else if (/\.(epub|pdf)$/i.test(e.name)) livres.push(p);
+      if (e.isDirectory()) chercherLivres(p); else if (/\.(epub|pdf|mobi|azw3?|prc|kfx|fb2|fbz|docx?)$/i.test(e.name)) livres.push(p);
     }
   };
   chercherLivres(RACINE);
-  ok(!livres.length, 'aucun livre (.epub, .pdf) dans le dépôt');
+  ok(!livres.length, 'aucun livre (.epub, .pdf, .mobi, .azw3, .fb2, .docx…) dans le dépôt');
 }
 
 // ---------------------------------------------------------------- Serveur sous /pivot/
@@ -327,7 +327,7 @@ async function navigateur(base) {
   }
   await capture('13-bibliotheque-livres');
 
-  for (const [cle, code] of [['pdfScanne', 'pdf-scanne'], ['epubDrm', 'drm'], ['epubCorrompu', 'corrompu'], ['pdfCorrompu', 'corrompu'], ['texte', 'format']]) {
+  for (const [cle, code] of [['pdfScanne', 'pdf-scanne'], ['epubDrm', 'drm'], ['epubCorrompu', 'corrompu'], ['pdfCorrompu', 'corrompu'], ['rtf', 'format']]) {
     const r = await importerErreur(livres[cle], code);
     ok(!!r.message, `${path.basename(livres[cle])} : message « ${code} »${r.message ? '' : ` (obtenu : ${r.vu})`}`);
   }
@@ -345,6 +345,7 @@ async function navigateur(base) {
   ok(!(await page.isVisible('#ecran-lecture .mot-titre')), 'puis les mots du livre');
 
   await phase3({ nav, page, contexte, base, livres, importerOk, texteStocke, capture, erreurs });
+  await phase4({ page, livres, importerOk, importerErreur, capture });
   fs.rmSync(dossierLivres, { recursive: true, force: true });
 
   ok(!erreurs.length, `aucune erreur JavaScript ni HTTP${erreurs.length ? '\n  ' + erreurs.join('\n  ') : ''}`);
@@ -520,6 +521,98 @@ async function phase3({ nav, page, base, livres, importerOk, texteStocke, captur
   if (CAPTURES) await page2.screenshot({ path: path.join(CAPTURES, '37-hors-ligne-export.png') });
   await contexte2.setOffline(false);
   await contexte2.close();
+}
+
+// ---------------------------------------------------------------- Phase 4 : autres formats de livres
+async function phase4({ page, livres, importerOk, importerErreur, capture }) {
+  await page.goto(page.url().replace(/#.*$/, '#/bibliotheque'));
+  await page.waitForSelector('#bouton-importer');
+  const accepte = await page.getAttribute('#ecran-bibliotheque input[type=file]:not(#fichier-libre)', 'accept');
+  ok(['.mobi', '.azw3', '.azw', '.prc', '.docx', '.fb2', '.html', '.txt'].every((e) => accepte.split(',').includes(e)), 'sélecteur : extensions des nouveaux formats acceptées');
+  ok((await page.getAttribute('#fichier-libre', 'accept')) === null && await page.isVisible('text=Choisir n’importe quel fichier'), 'second sélecteur sans filtre (« Un fichier est grisé ? »)');
+
+  const lireLivre = (nom) => page.evaluate(async (n) => {
+    const db = await import('./js/db.js');
+    const livre = (await db.tout('livres')).find((l) => l.nomFichier === n);
+    const texte = livre && await db.lire('textes', livre.id);
+    return texte && { livre, mots: texte.mots.join(' '), chapitres: texte.chapitres.map((c) => `${c.niveau ?? 1}:${c.titre}`).join(' / ') };
+  }, nom);
+  const PARTIES = (a, b, c) => `1:Première partie / 2:${a} / 2:${b} / 1:Seconde partie / 2:${c}`;
+  const verifierLivre = async (cle, { titre, auteur = 'Ada Testeur', format, chapitres, contient = [], absent = null, couverture = false }) => {
+    const nom = path.basename(livres[cle]);
+    const debut = Date.now();
+    if (cle === 'fb2') {
+      // Import par le second sélecteur, sans filtre d'extension.
+      const avant = await page.locator('.carte-livre').count();
+      await page.setInputFiles('#fichier-libre', livres[cle]);
+      await page.waitForFunction((n) => document.querySelectorAll('.carte-livre').length > n, avant, { timeout: 60000 });
+    } else await importerOk(livres[cle]);
+    const duree = Date.now() - debut;
+    const l = await lireLivre(nom);
+    if (!l) { ok(false, `${nom} : non importé`); return; }
+    const details = [];
+    if (l.livre.titre !== titre) details.push(`titre « ${l.livre.titre} »`);
+    if (l.livre.auteur !== auteur) details.push(`auteur « ${l.livre.auteur} »`);
+    if (l.livre.format !== format) details.push(`format ${l.livre.format}`);
+    if (l.chapitres !== chapitres) details.push(`chapitres ${l.chapitres}`);
+    for (const t of contient) if (!l.mots.includes(t)) details.push(`« ${t} » absent`);
+    if (absent && absent.test(l.mots)) details.push(`texte parasite ${l.mots.match(absent)[0]}`);
+    if (couverture && !/^data:image\/jpeg/.test(l.livre.couverture ?? '')) details.push('pas de couverture');
+    ok(!details.length, `${nom} : titre, auteur, ${chapitres.split(' / ').length} chapitres, texte${couverture ? ', couverture' : ''} (${duree} ms)${details.length ? ' — ' + details.join(' ; ') : ''}`);
+  };
+
+  await verifierLivre('txt', {
+    titre: 'Le Voyage en train', auteur: 'Jules Essai', format: 'txt',
+    chapitres: '1:PREMIÈRE PARTIE / 2:CHAPITRE PREMIER — LA GARE / 2:CHAPITRE II / 1:DEUXIÈME PARTIE / 2:CHAPITRE III',
+    contient: ["Les voyageurs montèrent en silence, le cœur léger.", 'Fin du voyage en train.'], absent: /Gutenberg|eBook|United States|LE VOYAGE EN TRAIN/,
+  });
+  await verifierLivre('html', {
+    titre: 'La Page du récit', format: 'html', chapitres: '1:Premier intertitre / 1:Second intertitre / 2:Un détail',
+    contient: ['Chapeau de l’article', 'Texte du premier intertitre. Les', 'Fin de la page.'], absent: /Mon site|Accueil|Publicité|Mentions|script de la page|Connexion/,
+  });
+  await verifierLivre('docx', {
+    titre: 'Le Mémoire de Word', format: 'docx', chapitres: PARTIES('Chapitre A', 'Chapitre B', 'Chapitre C'),
+    contient: ['Texte conservé.', 'Fin du mémoire.'], absent: /Cellule|supprimé|\t3|Le Mémoire de Word/,
+  });
+  await verifierLivre('fb2', {
+    titre: 'Le Conte FB2', format: 'fb2', chapitres: PARTIES('Chapitre 1 — Le départ', 'Chapitre 2', 'Chapitre 3'),
+    contient: ['Il partit à l’aube.', 'Un vers, un autre vers.', 'Fin du conte.'], absent: /note de bas de page|\[1\]|Le Conte FB2/, couverture: true,
+  });
+  if (livres.docxPandoc) {
+    await verifierLivre('docxPandoc', { titre: 'Le Récit de pandoc', format: 'docx', chapitres: PARTIES('Chapitre 1', 'Chapitre 2', 'Chapitre 3'), contient: ['Fin du récit.'], absent: /Le Récit de pandoc|Ada Testeur/ });
+    await verifierLivre('fb2Pandoc', { titre: 'Le Récit de pandoc', format: 'fb2', chapitres: PARTIES('Chapitre 1', 'Chapitre 2', 'Chapitre 3'), contient: ['Fin du récit.'], absent: /Le Récit de pandoc|Ada Testeur/ });
+  } else console.log('… pandoc absent : Word et FB2 produits par pandoc non vérifiés');
+  if (livres.mobi) {
+    const kindle = { contient: ['Début du premier chapitre.', 'Introduction de la seconde partie.'], absent: /Table of Contents|Table des matières/, couverture: true };
+    // MOBI 6 : Calibre y écrit une table des matières à plat (un seul niveau).
+    await verifierLivre('mobi', { ...kindle, titre: 'Le Kindle ancien', format: 'mobi', chapitres: '1:Chapitre 1 / 1:Chapitre 2 / 1:Seconde partie / 1:Chapitre 3' });
+    await verifierLivre('mobiMixte', { ...kindle, titre: 'Le Kindle mixte', format: 'mobi', chapitres: '1:Chapitre 1 / 1:Chapitre 2 / 1:Seconde partie / 1:Chapitre 3' });
+    await verifierLivre('azw3', { ...kindle, titre: 'Le Kindle AZW3', format: 'azw3', chapitres: PARTIES('Chapitre 1', 'Chapitre 2', 'Chapitre 3') });
+  } else console.log('… Calibre absent : livres Kindle réels non vérifiés (le décodage reste couvert par tests.html)');
+  await page.waitForTimeout(400);
+  await capture('40-bibliotheque-formats');
+
+  const refus = [['kfx', 'kfx'], ['doc', 'doc'], ...(livres.mobiDrm ? [['mobiDrm', 'drm']] : [])];
+  for (const [cle, code] of refus) {
+    const r = await importerErreur(livres[cle], code);
+    ok(!!r.message, `${path.basename(livres[cle])} : message « ${code} »${r.message ? '' : ` (obtenu : ${r.vu})`}`);
+  }
+
+  // Lecture d'un livre Kindle : titre de la partie puis du chapitre, puis le texte
+  if (livres.azw3) {
+    await page.click('.carte-livre:has-text("Le Kindle AZW3") .carte-livre-principal');
+    await page.waitForSelector('#ecran-lecture.avec-livre');
+    await page.keyboard.press(' ');
+    await page.waitForTimeout(500);
+    const titre = await page.textContent('#ecran-lecture .mot-titre').catch(() => '');
+    await capture('41-lecture-azw3');
+    await page.keyboard.press(' ');
+    ok(/Première partie/.test(titre) && /Chapitre 1/.test(titre), `lecture d’un AZW3 : partie et chapitre affichés (« ${titre.replace(/\s+/g, ' ').trim()} »)`);
+  }
+  await page.click('.onglet[data-ecran="reglages"]');
+  await page.locator('text=Formats acceptés').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  await capture('42-aide-formats');
 }
 
 (async () => {

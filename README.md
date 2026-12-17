@@ -17,12 +17,15 @@ Application web progressive (PWA) de lecture rapide **mot à mot** (méthode RSV
 - Réglages : police (Serif, Sans serif, Monospace, OpenDyslexic), taille, thème automatique/clair/sombre, repères,
   couleur du pivot, aperçu en direct.
 - Écran gardé allumé pendant la lecture, mises à jour signalées par une bannière.
-- Import de livres **ePub** et **PDF** depuis l'app Fichiers, avec barre de progression : texte nettoyé
-  (en-têtes, pieds de page, numéros de page, notes de bas de page, légendes, tableaux, mots coupés, ligatures),
-  chapitres tirés de la table des matières (ePub) ou des signets (PDF) sur **deux niveaux** (parties et chapitres), couverture.
+- Import de livres depuis l'app Fichiers, avec barre de progression : **ePub**, **PDF**, **Kindle sans DRM**
+  (MOBI, AZW, AZW3, PRC), **Word** (.docx), **FB2** (et .fb2.zip), pages **HTML** et **texte** (.txt).
+  Texte nettoyé (en-têtes, pieds de page, numéros de page, notes de bas de page, légendes, tableaux, mots coupés,
+  ligatures, sommaires intégrés), chapitres sur **deux niveaux** (parties et chapitres) tirés de la table des matières,
+  des signets, des titres ou des sections selon le format, couverture quand le fichier en a une.
 - Chaque livre est identifié par l'empreinte SHA-256 du fichier : pas de double import.
 - Marque-page automatique au mot près, conservé même si les règles de découpage évoluent.
-- Messages clairs pour un PDF scanné, un ePub protégé par DRM, un PDF à mot de passe ou un fichier endommagé.
+- Messages clairs pour un PDF scanné, un livre protégé par DRM (ePub ou Kindle), le format Kindle KFX, un ancien
+  document Word (.doc), un fichier protégé par mot de passe ou endommagé.
 - Titres de chapitre affichés 1,5 s (titre de la partie au-dessus de celui du chapitre), liste des chapitres avec
   la position de chacun.
 - **Statistiques** par livre et au total : temps de lecture, mots lus, vitesse moyenne réelle (pauses exclues),
@@ -35,7 +38,7 @@ Application web progressive (PWA) de lecture rapide **mot à mot** (méthode RSV
 
 ```
 index.html          application (une seule page)
-tests.html          tests automatiques : découpage, lettre pivot, nettoyage, chapitres, stats, sauvegarde (vert / rouge)
+tests.html          tests automatiques : découpage, lettre pivot, nettoyage, formats, chapitres, stats, sauvegarde (vert / rouge)
 manifest.json       manifest PWA        sw.js       service worker (cache versionné)
 css/app.css         styles              fonts/      Inter, OpenDyslexic (licence SIL OFL)
 icons/              icônes (source : icone.svg)    lib/   JSZip, pdf.js (avec leurs licences)
@@ -55,6 +58,11 @@ js/
     importer.js       format, empreinte SHA-256, enchaînement des étapes, enregistrement
     epub.js           JSZip + DOMParser (métadonnées, couverture, table des matières, XHTML)
     pdf.js            pdf.js : lignes positionnées de chaque page, signets, miniature
+    mobi.js           Kindle : en-têtes PalmDOC/MOBI/EXTH, décompression PalmDOC et HUFF/CDIC, KF8, table NCX
+    html.js           pages HTML (et HTML des livres Kindle) : article, intertitres → chapitres
+    docx.js           Word : styles de titre, paragraphes, métadonnées
+    fb2.js            FictionBook : sections, notes, couverture
+    texte.js          texte brut : encodage, paragraphes, lignes « Chapitre… », projet Gutenberg
     nettoyage.js      nettoyage du texte (tous formats, et heuristiques PDF)
     travailleur.js    Web Worker : nettoyage et découpage
     erreurs.js        codes et messages d'erreur
@@ -75,4 +83,6 @@ outils/
 5. Fusionner dans `main` : GitHub Pages publie automatiquement. Sur l'iPhone, la bannière
    « Nouvelle version disponible » apparaît ; « Mettre à jour » recharge l'application.
 
-Ne jamais ajouter de livre (.epub, .pdf) au dépôt : il est public.
+Ne jamais ajouter de livre (.epub, .pdf, .mobi, .azw3, .fb2, .docx…) au dépôt : il est public.
+`outils/livres-essai.cjs` utilise pandoc et Calibre (`ebook-convert`) s'ils sont installés pour fabriquer des fichiers
+Word, FB2 et Kindle « réels » ; sans eux, ces vérifications sont sautées (le décodage reste couvert par `tests.html`).

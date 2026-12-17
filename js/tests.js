@@ -17,6 +17,7 @@ import { construireLignes } from './import/pdf.js';
 import { extraireParagraphes, resoudreChemin, estProtege } from './import/epub.js';
 import { empreinte, detecterFormat } from './import/importer.js';
 import { indiceTranche, Collecteur, cumuler, agreger, derniersJours, jourLocal, fusionnerEnregistrement } from './stats.js';
+import { testsFormats } from './tests-formats.js';
 import { construireSauvegarde, analyserSauvegarde, planifierImport, nomFichierSauvegarde, ErreurSauvegarde } from './sauvegarde.js';
 
 const F = '\u202F';   // espace fine insécable
@@ -335,7 +336,9 @@ cas('SHA-256 de « abc »', await empreinte(octetsDe('abc')), 'ba7816bf8f01cfea4
 cas('format : signature %PDF', detecterFormat('livre.pdf', octetsDe('%PDF-1.7\n')), 'pdf');
 cas('format : signature ZIP → ePub', detecterFormat('livre.epub', octetsDe('PK\u0003\u0004xx')), 'epub');
 cas('format : .pdf qui n’en est pas un → corrompu', detecterFormat('livre.pdf', octetsDe('bonjour')), 'corrompu');
-cas('format : autre fichier → non pris en charge', detecterFormat('notes.txt', octetsDe('bonjour')), 'inconnu');
+cas('format : autre fichier → non pris en charge', detecterFormat('notes.odp', octetsDe('bonjour')), 'inconnu');
+
+await testsFormats(section, cas);
 
 
 // ---------------------------------------------------------------- Chapitres sur deux niveaux
